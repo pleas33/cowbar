@@ -1,0 +1,365 @@
+//! User config: %APPDATA%\moo\config.toml, created with defaults on first run.
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use serde::Deserialize;
+
+use crate::theme::{self, Palette};
+
+pub const DEFAULT_TOML: &str = r##"# moo config. Save the file and the bar updates within a second.
+# If something is wrong, the bar keeps your last good settings and shows a red
+# "config error" pill. Hover it for details, click it to open this file.
+
+# Color theme: catppuccin-mocha | catppuccin-latte | gruvbox | nord | tokyo-night
+theme = "catppuccin-mocha"
+
+[bar]
+height = 36                    # pixels (restart moo to apply)
+radius = 3                     # corner rounding of pills; 0 = square
+border = true                  # thin line under the bar
+font = "CascadiaMono.ttf"      # file name in C:\Windows\Fonts, or a full path
+font_size = 13.0
+
+[launcher]
+label = "moo"               # text on the menu button (right-click it to edit this file)
+win_space = true               # Win+Space opens the moo menu
+block_start = false            # true: a lone Win tap no longer opens the Windows Start menu
+                               # (Win+Space replaces the Windows input-language switch)
+
+[tasks]                        # open programs
+enabled = true
+icon_size = 18
+
+[clock]
+enabled = true
+date_format = "%a %d %b"       # chrono/strftime codes; "" hides the date
+time_format = "%I:%M %p"       # use "%H:%M" for 24 hour
+
+[media]                        # now playing + controls
+enabled = true
+max_chars = 30
+
+[cpu]
+enabled = true
+
+[ram]
+enabled = true
+
+[volume]
+enabled = true
+
+# Script modules: show the output of any command as a pill. Copy, uncomment, edit.
+# The first line of output is the text; extra lines become the tooltip. Or print JSON:
+#   {"text": "hi", "tooltip": "more", "color": "green"}
+# color is a theme name (green, red, teal, ...) or #rrggbb. Shown in alphabetical order.
+# [custom.weather]
+# exec = "curl -s wttr.in?format=3"
+# interval = "10m"                      # 30s, 5m, 2h ... (1s to 24h)
+# on_click = "start https://wttr.in"    # optional, runs when the pill is clicked
+# color = "teal"                        # optional
+
+# Override single colors of the theme (#rrggbb). Remove the leading # of a line to use it.
+[colors]
+# base = "#1e1e2e"        # bar background
+# surface0 = "#313244"    # pill background
+# surface1 = "#45475a"    # borders
+# text = "#cdd6f4"
+# subtext = "#a6adc8"
+# accent = "#cba6f7"      # launcher button, selection, media buttons
+# pink = "#f5c2e7"        # clock
+# red = "#f38ba8"
+# yellow = "#f9e2af"      # RAM
+# green = "#a6e3a1"       # CPU
+# teal = "#94e2d5"        # volume
+# lavender = "#b4befe"
+"##;
+
+#[derive(Deserialize, Clone)]
+#[serde(default, deny_unknown_fields)]
+pub struct Config {
+    pub theme: String,
+    pub bar: Bar,
+    pub launcher: Launcher,
+    pub tasks: Tasks,
+    pub clock: Clock,
+    pub media: Media,
+    pub cpu: Toggle,
+    pub ram: Toggle,
+    pub volume: Toggle,
+    pub colors: Colors,
+    pub custom: BTreeMap<String, Custom>,
+}
+
+#[derive(Deserialize, Clone, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Custom {
+    pub enabled: bool,
+    pub exec: String,
+    pub interval: String,
+    pub on_click: Option<String>,
+    pub color: Option<String>,
+}
+
+impl Default for Custom {
+    fn default() -> Self {
+        Self { enabled: true, exec: String::new(), interval: "30s".into(), on_click: None, color: None }
+    }
+}
+
+#[derive(Deserialize, Clone)]
+#[serde(default, deny_unknown_fields)]
+pub struct Bar {
+    pub height: i32,
+    pub radius: u8,
+    pub border: bool,
+    pub font: String,
+    pub font_size: f32,
+}
+
+#[derive(Deserialize, Clone)]
+#[serde(default, deny_unknown_fields)]
+pub struct Launcher {
+    pub label: String,
+    pub win_space: bool,
+    pub block_start: bool,
+}
+
+#[derive(Deserialize, Clone)]
+#[serde(default, deny_unknown_fields)]
+pub struct Tasks {
+    pub enabled: bool,
+    pub icon_size: f32,
+}
+
+#[derive(Deserialize, Clone)]
+#[serde(default, deny_unknown_fields)]
+pub struct Clock {
+    pub enabled: bool,
+    pub date_format: String,
+    pub time_format: String,
+}
+
+#[derive(Deserialize, Clone)]
+#[serde(default, deny_unknown_fields)]
+pub struct Media {
+    pub enabled: bool,
+    pub max_chars: usize,
+}
+
+#[derive(Deserialize, Clone)]
+#[serde(default, deny_unknown_fields)]
+pub struct Toggle {
+    pub enabled: bool,
+}
+
+#[derive(Deserialize, Clone, Default)]
+#[serde(default, deny_unknown_fields)]
+pub struct Colors {
+    pub base: Option<String>,
+    pub surface0: Option<String>,
+    pub surface1: Option<String>,
+    pub text: Option<String>,
+    pub subtext: Option<String>,
+    pub accent: Option<String>,
+    pub pink: Option<String>,
+    pub red: Option<String>,
+    pub yellow: Option<String>,
+    pub green: Option<String>,
+    pub teal: Option<String>,
+    pub lavender: Option<String>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            theme: "catppuccin-mocha".into(),
+            bar: Bar::default(),
+            launcher: Launcher::default(),
+            tasks: Tasks::default(),
+            clock: Clock::default(),
+            media: Media::default(),
+            cpu: Toggle { enabled: true },
+            ram: Toggle { enabled: true },
+            volume: Toggle { enabled: true },
+            colors: Colors::default(),
+            custom: BTreeMap::new(),
+        }
+    }
+}
+impl Default for Bar {
+    fn default() -> Self {
+        Self { height: 36, radius: 3, border: true, font: "CascadiaMono.ttf".into(), font_size: 13.0 }
+    }
+}
+impl Default for Launcher {
+    fn default() -> Self {
+        Self { label: "moo".into(), win_space: true, block_start: false }
+    }
+}
+impl Default for Tasks {
+    fn default() -> Self {
+        Self { enabled: true, icon_size: 18.0 }
+    }
+}
+impl Default for Clock {
+    fn default() -> Self {
+        Self { enabled: true, date_format: "%a %d %b".into(), time_format: "%I:%M %p".into() }
+    }
+}
+impl Default for Media {
+    fn default() -> Self {
+        Self { enabled: true, max_chars: 30 }
+    }
+}
+impl Default for Toggle {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
+}
+
+pub struct Loaded {
+    pub cfg: Config,
+    pub pal: Palette,
+    pub first_run: bool,
+}
+
+pub fn path() -> PathBuf {
+    let base = std::env::var("APPDATA").unwrap_or_else(|_| ".".into());
+    PathBuf::from(base).join("moo").join("config.toml")
+}
+
+/// Fallback used when the file can't be loaded at startup.
+pub fn fallback() -> Loaded {
+    Loaded { cfg: Config::default(), pal: theme::preset("catppuccin-mocha").unwrap(), first_run: false }
+}
+
+/// Reads the config, creating the commented default file on first run.
+pub fn load() -> Result<Loaded, String> {
+    let p = path();
+    let first_run = !p.exists();
+    if first_run {
+        if let Some(dir) = p.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        std::fs::write(&p, DEFAULT_TOML).map_err(|e| format!("can't create {}: {e}", p.display()))?;
+    }
+    let text = std::fs::read_to_string(&p).map_err(|e| format!("can't read config: {e}"))?;
+    let cfg: Config = toml::from_str(&text).map_err(short_toml_error)?;
+    validate(&cfg)?;
+    let pal = resolve(&cfg)?;
+    Ok(Loaded { cfg, pal, first_run })
+}
+
+/// toml errors are a multi-line snippet; keep the location and the reason.
+fn short_toml_error(e: toml::de::Error) -> String {
+    let s = e.to_string();
+    let lines: Vec<&str> = s.lines().filter(|l| !l.trim().is_empty()).collect();
+    match (lines.first(), lines.last()) {
+        (Some(a), Some(b)) if lines.len() > 1 => format!("{a}: {b}"),
+        _ => s,
+    }
+}
+
+fn validate(cfg: &Config) -> Result<(), String> {
+    if !(16..=120).contains(&cfg.bar.height) {
+        return Err(format!("bar.height {} out of range (16-120)", cfg.bar.height));
+    }
+    if !(6.0..=48.0).contains(&cfg.bar.font_size) {
+        return Err(format!("bar.font_size {} out of range (6-48)", cfg.bar.font_size));
+    }
+    if !(8.0..=64.0).contains(&cfg.tasks.icon_size) {
+        return Err(format!("tasks.icon_size {} out of range (8-64)", cfg.tasks.icon_size));
+    }
+    let probe = theme::preset("catppuccin-mocha").unwrap();
+    for (name, c) in &cfg.custom {
+        if !c.enabled {
+            continue;
+        }
+        if c.exec.trim().is_empty() {
+            return Err(format!("custom.{name}: 'exec' is empty"));
+        }
+        parse_interval(&c.interval).map_err(|e| format!("custom.{name}: {e}"))?;
+        if let Some(col) = &c.color {
+            if theme::resolve_color(&probe, col).is_none() {
+                return Err(format!("custom.{name}.color: '{col}' is not a theme color name or #rrggbb"));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// "30s", "5m", "2h" -> Duration (1s to 24h).
+pub fn parse_interval(s: &str) -> Result<Duration, String> {
+    let t = s.trim();
+    let (num, mult) = if let Some(n) = t.strip_suffix('s') {
+        (n, 1.0)
+    } else if let Some(n) = t.strip_suffix('m') {
+        (n, 60.0)
+    } else if let Some(n) = t.strip_suffix('h') {
+        (n, 3600.0)
+    } else {
+        return Err(format!("interval '{s}' needs a unit, like 30s, 5m or 2h"));
+    };
+    let n: f64 = num.trim().parse().map_err(|_| format!("interval '{s}' is not a number plus unit (30s, 5m, 2h)"))?;
+    let secs = n * mult;
+    if !(1.0..=86400.0).contains(&secs) {
+        return Err(format!("interval '{s}' must be between 1s and 24h"));
+    }
+    Ok(Duration::from_secs_f64(secs))
+}
+
+/// Rewrite the root `theme = "..."` line in place (everything else, comments included, stays).
+pub fn set_theme(name: &str) -> Result<(), String> {
+    let p = path();
+    let text = std::fs::read_to_string(&p).map_err(|e| format!("can't read config: {e}"))?;
+    let new_line = format!("theme = \"{name}\"");
+    let mut out: Vec<String> = Vec::new();
+    let mut in_table = false;
+    let mut done = false;
+    for line in text.lines() {
+        let t = line.trim_start();
+        if t.starts_with('[') {
+            in_table = true;
+        }
+        let is_theme = !in_table
+            && !done
+            && t.strip_prefix("theme").is_some_and(|rest| rest.trim_start().starts_with('='));
+        if is_theme {
+            out.push(new_line.clone());
+            done = true;
+        } else {
+            out.push(line.to_string());
+        }
+    }
+    if !done {
+        out.insert(0, new_line);
+    }
+    let mut body = out.join("\n");
+    body.push('\n');
+    std::fs::write(&p, body).map_err(|e| format!("can't write config: {e}"))
+}
+
+fn resolve(cfg: &Config) -> Result<Palette, String> {
+    let mut p = theme::preset(&cfg.theme)
+        .ok_or_else(|| format!("unknown theme '{}' (try: {})", cfg.theme, theme::PRESETS.join(", ")))?;
+    macro_rules! ov {
+        ($($f:ident),*) => {$(
+            if let Some(s) = &cfg.colors.$f {
+                p.$f = theme::parse_hex(s).map_err(|e| format!("colors.{}: {e}", stringify!($f)))?;
+            }
+        )*};
+    }
+    ov!(base, surface0, surface1, text, subtext, accent, pink, red, yellow, green, teal, lavender);
+    Ok(p)
+}
+
+/// Format a time without panicking on a bad user format string.
+pub fn fmt_time(now: &chrono::DateTime<chrono::Local>, fmt: &str) -> String {
+    use std::fmt::Write;
+    let mut s = String::new();
+    if write!(s, "{}", now.format(fmt)).is_err() {
+        return "bad format".into();
+    }
+    s
+}
