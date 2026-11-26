@@ -66,3 +66,59 @@ fn open() -> Option<IAudioEndpointVolume> {
         dev.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None).ok()
     }
 }
+
+/// Change the default output volume by `delta` percentage points (clamped to 0..=100) and
+/// unmute if it was raised. Runs on its own short-lived thread because COM objects are
+/// thread-bound and the UI thread must never wait on an audio driver.
+pub fn nudge(delta: i32) {
+    std::thread::spawn(move || unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let Some(ep) = open() else { return };
+        let Ok(cur) = ep.GetMasterVolumeLevelScalar() else {
+            return;
+        };
+        let pct = ((cur * 100.0).round() as i32 + delta).clamp(0, 100);
+        let _ = ep.SetMasterVolumeLevelScalar(pct as f32 / 100.0, std::ptr::null());
+        if delta > 0 {
+            let _ = ep.SetMute(false, std::ptr::null());
+        }
+    });
+}
+
+/// Flip mute on the default output.
+pub fn toggle_mute() {
+    std::thread::spawn(|| unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let Some(ep) = open() else { return };
+        if let Ok(m) = ep.GetMute() {
+            let _ = ep.SetMute(!m.as_bool(), std::ptr::null());
+        }
+    });
+}
+
+static SET_TX: std::sync::OnceLock<std::sync::mpsc::Sender<u32>> = std::sync::OnceLock::new();
+
+/// Set the default output to `pct` (0..=100). Fast drags are coalesced: a worker thread (which
+/// owns its own COM objects) only applies the newest value, and unmutes when raised above 0.
+pub fn set(pct: u32) {
+    let tx = SET_TX.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<u32>();
+        std::thread::spawn(move || unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            while let Ok(mut v) = rx.recv() {
+                while let Ok(n) = rx.try_recv() {
+                    v = n;
+                }
+                if let Some(ep) = open() {
+                    let _ = ep
+                        .SetMasterVolumeLevelScalar(v.min(100) as f32 / 100.0, std::ptr::null());
+                    if v > 0 {
+                        let _ = ep.SetMute(false, std::ptr::null());
+                    }
+                }
+            }
+        });
+        tx
+    });
+    let _ = tx.send(pct);
+}

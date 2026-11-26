@@ -16,6 +16,7 @@ mod startup;
 mod tasks;
 mod theme;
 mod volume;
+mod volpop;
 mod welcome;
 mod workspaces;
 
@@ -64,6 +65,7 @@ struct Cowbar {
     welcome: welcome::Welcome,
     ctx_menu: popup::ContextMenu,
     picker: picker::OutputPicker,
+    volpop: volpop::VolumePopup,
     /// An error from the audio worker, shown in the red config pill on the next frame.
     audio_errors: std::sync::Arc<std::sync::Mutex<Option<String>>>,
     preview: popup::Preview,
@@ -170,6 +172,7 @@ impl Cowbar {
             welcome: welcome::Welcome { open: first_run },
             ctx_menu: popup::ContextMenu::default(),
             picker: picker::OutputPicker::default(),
+            volpop: volpop::VolumePopup::default(),
             audio_errors: std::sync::Arc::new(std::sync::Mutex::new(None)),
             preview: popup::Preview::new(),
             hover: None,
@@ -643,9 +646,24 @@ impl Cowbar {
                 .response
                 .interact(egui::Sense::click())
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text("click: choose audio output");
+                .on_hover_text("click: volume\nscroll: volume    middle-click: mute");
+                if r.hovered() {
+                    // One wheel notch is ~50 points of scroll: 2% per notch, 1% minimum.
+                    let dy = ui.input(|i| i.smooth_scroll_delta.y);
+                    if dy.abs() > 0.5 {
+                        let step = ((dy / 50.0 * 2.0).round() as i32).clamp(-10, 10);
+                        let step = if step == 0 { dy.signum() as i32 } else { step };
+                        volume::nudge(step);
+                        self.sampler.poke();
+                    }
+                }
+                if r.middle_clicked() {
+                    volume::toggle_mute();
+                    self.sampler.poke();
+                }
                 if r.clicked() {
-                    self.open_picker(to_px(r.rect.right()), popup_y, mon);
+                    self.picker.open = false;
+                    self.volpop.open_at(to_px(r.rect.right()), popup_y, mon);
                 }
             }
 
@@ -1108,6 +1126,13 @@ impl eframe::App for Cowbar {
             (t, *x, m, m.top + self.bar_h_px(m) + (4.0 * m.scale) as i32)
         });
         self.preview.update(&ctx, hovered, &pal);
+
+        // Volume popup.
+        if let Some(volpop::Action::Outputs(x, y, m)) =
+            self.volpop.show(&ctx, &pal, self.vol_val)
+        {
+            self.open_picker(x, y, m);
+        }
 
         // Audio output picker.
         if let Some(id) = self.picker.show(&ctx, &pal) {
