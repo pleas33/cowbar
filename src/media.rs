@@ -79,12 +79,36 @@ fn worker(state: Arc<Mutex<Option<Now>>>, rx: Receiver<Cmd>, ctx: eframe::egui::
         let cmd = rx.recv_timeout(Duration::from_millis(1000));
         let sess = session();
         if let (Ok(c), Some(s)) = (&cmd, &sess) {
+            // Read the state BEFORE sending the toggle: players that react fast would
+            // otherwise make us mistake the new state for the old one.
+            let before = if matches!(c, Cmd::Toggle) {
+                read(s).map(|n| n.playing)
+            } else {
+                None
+            };
             let _ = match c {
                 Cmd::Toggle => s.TryTogglePlayPauseAsync().and_then(|o| o.join()),
                 Cmd::Next => s.TrySkipNextAsync().and_then(|o| o.join()),
                 Cmd::Prev => s.TrySkipPreviousAsync().and_then(|o| o.join()),
             };
-            std::thread::sleep(Duration::from_millis(250));
+            if let Some(before) = before {
+                // Players report the new status late: flip the icon now, then wait (up to
+                // ~2s) for the real state to change so it can't flicker back.
+                if let Ok(mut g) = state.lock()
+                    && let Some(n) = g.as_mut()
+                {
+                    n.playing = !before;
+                    ctx.request_repaint();
+                }
+                for _ in 0..20 {
+                    std::thread::sleep(Duration::from_millis(100));
+                    if read(s).map(|n| n.playing) != Some(before) {
+                        break;
+                    }
+                }
+            } else {
+                std::thread::sleep(Duration::from_millis(250));
+            }
         }
         let now = sess.as_ref().and_then(read);
         if let Ok(mut g) = state.lock()

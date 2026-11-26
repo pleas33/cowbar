@@ -34,7 +34,8 @@ modules.
 | `Win+Space` | open the launcher on the monitor the mouse is on |
 | `Win+1` ... `Win+9` | focus the Nth app icon on the bar |
 | `Win+Ctrl+1` ... `Win+Ctrl+9` | go to desktop N |
-| `Win+Ctrl+T` | new desktop |
+| `Win+Ctrl+D` | new desktop (Windows' own shortcut; cowbar leaves it alone) |
+| `Win+Ctrl+W` | close the desktop you are on (not desktop 1) |
 
 A lone tap of the Windows key no longer opens the Windows Start menu (`block_start`).
 Every one of these can be switched off in the config.

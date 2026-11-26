@@ -582,10 +582,25 @@ impl Cowbar {
                 egui::StrokeKind::Inside,
             );
         }
+        if std::env::var_os("COWBAR_DEBUG").is_some() {
+            let (hov, clk, down) = (
+                strip_resp.hovered(),
+                strip_resp.clicked(),
+                ctx.input(|i| i.pointer.primary_down()),
+            );
+            let line = format!("bar {idx}: hovered={hov} clicked={clk} primary_down={down}");
+            if clk || (hov && self.dbg_bar.get(&(idx + 100)) != Some(&line)) {
+                eprintln!("cowbar: strip {line}");
+                self.dbg_bar.insert(idx + 100, line);
+            }
+        }
         if strip_resp.clicked() && self.desktop_toggled_at.elapsed() > Duration::from_millis(450) {
             // A second click inside 450 ms would toggle straight back, so it is ignored.
             self.desktop_toggled_at = Instant::now();
             self.desktop_up = !self.desktop_up;
+            if std::env::var_os("COWBAR_DEBUG").is_some() {
+                eprintln!("cowbar: strip click accepted, sending Win+D");
+            }
             std::thread::spawn(workspaces::toggle_show_desktop);
         }
 
@@ -739,7 +754,7 @@ impl Cowbar {
                                 p.rect_filled(
                                     egui::Rect::from_center_size(
                                         egui::pos2(c.x - 3.0, c.y),
-                                        egui::vec2(3.0, 11.0),
+                                        egui::vec2(3.0, 10.0),
                                     ),
                                     0.0,
                                     col,
@@ -747,7 +762,7 @@ impl Cowbar {
                                 p.rect_filled(
                                     egui::Rect::from_center_size(
                                         egui::pos2(c.x + 3.0, c.y),
-                                        egui::vec2(3.0, 11.0),
+                                        egui::vec2(3.0, 10.0),
                                     ),
                                     0.0,
                                     col,
@@ -755,7 +770,7 @@ impl Cowbar {
                             }
                             1 => {
                                 p.add(egui::Shape::convex_polygon(
-                                    tri(0.0, 1.0),
+                                    tri(1.0, 1.0),
                                     col,
                                     egui::Stroke::NONE,
                                 ));
@@ -840,7 +855,7 @@ impl Cowbar {
                     std::thread::spawn(move || workspaces::switch(from, i));
                     self.sampler.poke();
                 }
-                if resp.secondary_clicked() && d.count > 1 {
+                if resp.secondary_clicked() && d.count > 1 && i > 0 {
                     // Closing acts on the desktop being shown, so the action switches there first.
                     self.pending_close = Some((d.current, i));
                     self.ctx_menu.open_at(
@@ -967,8 +982,12 @@ impl eframe::App for Cowbar {
         if let Some(cmd) = hotkey::take_desktop_cmd() {
             // The sampler refreshes every 250 ms, so this count is at most that old.
             let d = self.desks;
-            if cmd == hotkey::CMD_NEW_DESKTOP {
-                std::thread::spawn(workspaces::add);
+            if cmd == hotkey::CMD_CLOSE_DESKTOP {
+                // Desktop 1 is the one that always stays: closing the first of several would pull
+                // the others around, and closing the only one is impossible.
+                if d.count > 1 && d.current > 0 {
+                    std::thread::spawn(workspaces::close_current);
+                }
             } else if (cmd as usize) <= d.count && (cmd as usize - 1) != d.current {
                 let (from, to) = (d.current, cmd as usize - 1);
                 std::thread::spawn(move || workspaces::switch(from, to));

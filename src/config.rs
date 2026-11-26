@@ -33,7 +33,8 @@ block_start = true             # true: a lone Win tap no longer opens the Window
 
 [workspaces]                   # virtual desktops: "1 2 +" left of the clock
 enabled = true
-keys = true                    # Win+Ctrl+T = new desktop, Win+Ctrl+1..9 = go to desktop N
+keys = true                    # Win+Ctrl+W close this desktop (never desktop 1), Win+Ctrl+1..9 go to desktop N
+                               # (Win+Ctrl+D, new desktop, is Windows' own shortcut and always works)
 
 [tasks]                        # open programs
 enabled = true

@@ -31,11 +31,13 @@ pub const MAGIC: usize = 0x00C0_FFEE;
 /// Unassigned virtual key pressed between Win-down and Win-up to stop Start from opening.
 const MASK_VK: u16 = 0xE8;
 
-/// Command number for "new desktop"; 1..=9 are the digit keys.
-pub const CMD_NEW_DESKTOP: u8 = 10;
+/// Command numbers for the desktop keys: 1..=9 are the digit keys. New desktop is Windows'
+/// own Win+Ctrl+D, which cowbar leaves alone.
+/// Close the desktop being shown (Win+Ctrl+W).
+pub const CMD_CLOSE_DESKTOP: u8 = 11;
 
 const VK_SPACE_: u32 = 0x20;
-const VK_T_: u32 = 0x54;
+const VK_W_: u32 = 0x57;
 
 // ---------------------------------------------------------------------------------------------
 // Pure decision logic (unit tested below). No Windows calls in here.
@@ -121,8 +123,8 @@ fn decide(st: &mut State, cfg: Cfg, ev: Ev) -> Decision {
         return Decision { verdict, cmd: None };
     }
 
-    let n = if ev.vk == VK_T_ {
-        Some(CMD_NEW_DESKTOP)
+    let n = if ev.vk == VK_W_ {
+        Some(CMD_CLOSE_DESKTOP)
     } else {
         digit(ev.vk)
     };
@@ -187,7 +189,7 @@ fn decide(st: &mut State, cfg: Cfg, ev: Ev) -> Decision {
         };
     }
     // Plain Win+digit focuses an app; plain Win+T is left to Windows.
-    if n == CMD_NEW_DESKTOP || !cfg.app_keys {
+    if n == CMD_CLOSE_DESKTOP || !cfg.app_keys {
         return pass;
     }
     if st.app_bits & bit != 0 {
@@ -244,7 +246,7 @@ pub fn take_app_cmd() -> Option<u8> {
     }
 }
 
-/// The latest Win+Ctrl+T (`CMD_NEW_DESKTOP`) or Win+Ctrl+N (`N`) press, once.
+/// The latest Win+Ctrl+W (`CMD_CLOSE_DESKTOP`) or Win+Ctrl+N press, once.
 pub fn take_desktop_cmd() -> Option<u8> {
     match DESK_CMD.swap(0, Ordering::SeqCst) {
         0 => None,
@@ -520,13 +522,35 @@ mod tests {
     }
 
     #[test]
-    fn win_ctrl_t_makes_a_desktop_but_plain_win_t_is_left_to_windows() {
+    fn new_desktop_is_windows_own_win_ctrl_d_and_t_is_not_special() {
+        const D: u32 = 0x44;
         let mut st = State::default();
-        let new = decide(&mut st, cfg(true), ev(T, true, true, true));
-        assert_eq!(new.cmd, Some(Cmd::Desktop(CMD_NEW_DESKTOP)));
-        decide(&mut st, cfg(true), ev(T, false, true, true));
-        let plain = decide(&mut st, cfg(true), ev(T, true, true, false));
+        // Win+Ctrl+D is Windows' own new-desktop shortcut: cowbar must not swallow it.
+        let d = decide(&mut st, cfg(true), ev(D, true, true, true));
+        assert_eq!((d.verdict, d.cmd), (Verdict::Pass, None));
+        decide(&mut st, cfg(true), ev(D, false, true, true));
+        // Win+Ctrl+T used to be cowbar's new-desktop key; it now belongs to Windows again.
+        let t = decide(&mut st, cfg(true), ev(T, true, true, true));
+        assert_eq!((t.verdict, t.cmd), (Verdict::Pass, None));
+    }
+
+    #[test]
+    fn win_ctrl_w_closes_the_current_desktop_but_plain_win_w_is_left_to_windows() {
+        const W: u32 = 0x57;
+        let mut st = State::default();
+        let close = decide(&mut st, cfg(true), ev(W, true, true, true));
+        assert_eq!(
+            (close.verdict, close.cmd),
+            (Verdict::Swallow, Some(Cmd::Desktop(CMD_CLOSE_DESKTOP)))
+        );
+        decide(&mut st, cfg(true), ev(W, false, true, true));
+        // Win+W alone opens the Widgets board in Windows; cowbar must not touch it.
+        let plain = decide(&mut st, cfg(true), ev(W, true, true, false));
         assert_eq!((plain.verdict, plain.cmd), (Verdict::Pass, None));
+        // And with the desktop keys switched off, even Win+Ctrl+W passes through.
+        let off = Cfg { desktop_keys: false, ..cfg(true) };
+        let d = decide(&mut st, off, ev(W, true, true, true));
+        assert_eq!((d.verdict, d.cmd), (Verdict::Pass, None));
     }
 
     #[test]

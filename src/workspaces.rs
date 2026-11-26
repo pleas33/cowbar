@@ -126,6 +126,12 @@ fn chord(mods: &[u16], key: u16) {
 
 /// Show the desktop, or bring the windows back if they were hidden: Windows' own Win+D toggle.
 pub fn toggle_show_desktop() {
+    if std::env::var_os("COWBAR_DEBUG").is_some() {
+        eprintln!(
+            "cowbar: toggle_show_desktop: win held={} (a held Win means the chord skips pressing it)",
+            held(VK_LWIN.0) || held(VK_RWIN.0)
+        );
+    }
     chord(&[VK_LWIN.0], VK_D.0);
 }
 
