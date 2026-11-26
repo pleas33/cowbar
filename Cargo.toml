@@ -1,7 +1,16 @@
 [package]
-name = "moo"
+name = "cowbar"
 version = "0.1.0"
 edition = "2024"
+description = "A waybar-style, themeable bar for Windows 11"
+license = "MIT"
+repository = "https://github.com/pleas33/cowbar"
+readme = "README.md"
+publish = false
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
 
 [dependencies]
 chrono = "0.4.45"
@@ -11,4 +20,5 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 sysinfo = "0.40.4"
 toml = "1.2.3"
-windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_UI_HiDpi", "Win32_System_Console", "Win32_Graphics_Dwm", "Win32_System_Threading", "Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_UI_Shell_PropertiesSystem", "Media_Control", "Foundation", "Win32_UI_Input_KeyboardAndMouse", "Win32_Storage_Xps"] }
+windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_UI_HiDpi", "Win32_System_Console", "Win32_Graphics_Dwm", "Win32_System_Threading", "Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_UI_Shell_PropertiesSystem", "Media_Control", "Foundation", "Win32_UI_Input_KeyboardAndMouse", "Win32_Storage_Xps", "Win32_System_Registry", "Win32_System_RemoteDesktop", "Win32_Devices_FunctionDiscovery", "Win32_System_Diagnostics_Debug", "Win32_System_Diagnostics_ToolHelp", "Win32_System_ProcessStatus", "Win32_System_Kernel", "Win32_System_StationsAndDesktops"] }
+windows-core = "0.62.2"

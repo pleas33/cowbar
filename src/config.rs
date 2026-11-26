@@ -1,4 +1,4 @@
-//! User config: %APPDATA%\moo\config.toml, created with defaults on first run.
+//! User config: %APPDATA%\cowbar\config.toml, created with defaults on first run.
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -7,7 +7,7 @@ use serde::Deserialize;
 
 use crate::theme::{self, Palette};
 
-pub const DEFAULT_TOML: &str = r##"# moo config. Save the file and the bar updates within a second.
+pub const DEFAULT_TOML: &str = r##"# cowbar config. Save the file and the bar updates within a second.
 # If something is wrong, the bar keeps your last good settings and shows a red
 # "config error" pill. Hover it for details, click it to open this file.
 
@@ -15,21 +15,31 @@ pub const DEFAULT_TOML: &str = r##"# moo config. Save the file and the bar updat
 theme = "catppuccin-mocha"
 
 [bar]
-height = 36                    # pixels (restart moo to apply)
+height = 36                    # pixels (restart cowbar to apply)
 radius = 3                     # corner rounding of pills; 0 = square
 border = true                  # thin line under the bar
 font = "CascadiaMono.ttf"      # file name in C:\Windows\Fonts, or a full path
 font_size = 13.0
+hide_taskbar = true            # hide the Windows taskbar completely, so it can't pop up when the
+                               # mouse touches the screen edge (false = Windows auto-hide)
+all_monitors = true            # one bar on every monitor
+hide_in_fullscreen = true      # the bar slips behind full-screen apps (games, F11 video)
 
 [launcher]
-label = "moo"               # text on the menu button (right-click it to edit this file)
-win_space = true               # Win+Space opens the moo menu
-block_start = false            # true: a lone Win tap no longer opens the Windows Start menu
+label = "cowbar"               # text on the menu button (right-click it to edit this file)
+win_space = true               # Win+Space opens the cowbar menu
+block_start = true             # true: a lone Win tap no longer opens the Windows Start menu
                                # (Win+Space replaces the Windows input-language switch)
+
+[workspaces]                   # virtual desktops: "1 2 +" left of the clock
+enabled = true
+keys = true                    # Win+Ctrl+T = new desktop, Win+Ctrl+1..9 = go to desktop N
 
 [tasks]                        # open programs
 enabled = true
 icon_size = 18
+keys = true                    # Win+1..9 = focus the Nth icon on the bar
+                               # (replaces Windows' "open taskbar app N" shortcuts; false keeps them)
 
 [clock]
 enabled = true
@@ -82,6 +92,7 @@ pub struct Config {
     pub bar: Bar,
     pub launcher: Launcher,
     pub tasks: Tasks,
+    pub workspaces: Workspaces,
     pub clock: Clock,
     pub media: Media,
     pub cpu: Toggle,
@@ -103,7 +114,13 @@ pub struct Custom {
 
 impl Default for Custom {
     fn default() -> Self {
-        Self { enabled: true, exec: String::new(), interval: "30s".into(), on_click: None, color: None }
+        Self {
+            enabled: true,
+            exec: String::new(),
+            interval: "30s".into(),
+            on_click: None,
+            color: None,
+        }
     }
 }
 
@@ -115,6 +132,9 @@ pub struct Bar {
     pub border: bool,
     pub font: String,
     pub font_size: f32,
+    pub hide_taskbar: bool,
+    pub all_monitors: bool,
+    pub hide_in_fullscreen: bool,
 }
 
 #[derive(Deserialize, Clone)]
@@ -130,6 +150,7 @@ pub struct Launcher {
 pub struct Tasks {
     pub enabled: bool,
     pub icon_size: f32,
+    pub keys: bool,
 }
 
 #[derive(Deserialize, Clone)]
@@ -145,6 +166,22 @@ pub struct Clock {
 pub struct Media {
     pub enabled: bool,
     pub max_chars: usize,
+}
+
+#[derive(Deserialize, Clone)]
+#[serde(default, deny_unknown_fields)]
+pub struct Workspaces {
+    pub enabled: bool,
+    pub keys: bool,
+}
+
+impl Default for Workspaces {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            keys: true,
+        }
+    }
 }
 
 #[derive(Deserialize, Clone)]
@@ -177,6 +214,7 @@ impl Default for Config {
             bar: Bar::default(),
             launcher: Launcher::default(),
             tasks: Tasks::default(),
+            workspaces: Workspaces::default(),
             clock: Clock::default(),
             media: Media::default(),
             cpu: Toggle { enabled: true },
@@ -189,27 +227,51 @@ impl Default for Config {
 }
 impl Default for Bar {
     fn default() -> Self {
-        Self { height: 36, radius: 3, border: true, font: "CascadiaMono.ttf".into(), font_size: 13.0 }
+        Self {
+            height: 36,
+            radius: 3,
+            border: true,
+            font: "CascadiaMono.ttf".into(),
+            font_size: 13.0,
+            hide_taskbar: true,
+            all_monitors: true,
+            hide_in_fullscreen: true,
+        }
     }
 }
 impl Default for Launcher {
     fn default() -> Self {
-        Self { label: "moo".into(), win_space: true, block_start: false }
+        Self {
+            label: "cowbar".into(),
+            win_space: true,
+            block_start: true,
+        }
     }
 }
 impl Default for Tasks {
     fn default() -> Self {
-        Self { enabled: true, icon_size: 18.0 }
+        Self {
+            enabled: true,
+            icon_size: 18.0,
+            keys: true,
+        }
     }
 }
 impl Default for Clock {
     fn default() -> Self {
-        Self { enabled: true, date_format: "%a %d %b".into(), time_format: "%I:%M %p".into() }
+        Self {
+            enabled: true,
+            date_format: "%a %d %b".into(),
+            time_format: "%I:%M %p".into(),
+        }
     }
 }
 impl Default for Media {
     fn default() -> Self {
-        Self { enabled: true, max_chars: 30 }
+        Self {
+            enabled: true,
+            max_chars: 30,
+        }
     }
 }
 impl Default for Toggle {
@@ -226,12 +288,16 @@ pub struct Loaded {
 
 pub fn path() -> PathBuf {
     let base = std::env::var("APPDATA").unwrap_or_else(|_| ".".into());
-    PathBuf::from(base).join("moo").join("config.toml")
+    PathBuf::from(base).join("cowbar").join("config.toml")
 }
 
 /// Fallback used when the file can't be loaded at startup.
 pub fn fallback() -> Loaded {
-    Loaded { cfg: Config::default(), pal: theme::preset("catppuccin-mocha").unwrap(), first_run: false }
+    Loaded {
+        cfg: Config::default(),
+        pal: theme::preset("catppuccin-mocha").unwrap(),
+        first_run: false,
+    }
 }
 
 /// Reads the config, creating the commented default file on first run.
@@ -242,13 +308,18 @@ pub fn load() -> Result<Loaded, String> {
         if let Some(dir) = p.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        std::fs::write(&p, DEFAULT_TOML).map_err(|e| format!("can't create {}: {e}", p.display()))?;
+        std::fs::write(&p, DEFAULT_TOML)
+            .map_err(|e| format!("can't create {}: {e}", p.display()))?;
     }
     let text = std::fs::read_to_string(&p).map_err(|e| format!("can't read config: {e}"))?;
     let cfg: Config = toml::from_str(&text).map_err(short_toml_error)?;
     validate(&cfg)?;
     let pal = resolve(&cfg)?;
-    Ok(Loaded { cfg, pal, first_run })
+    Ok(Loaded {
+        cfg,
+        pal,
+        first_run,
+    })
 }
 
 /// toml errors are a multi-line snippet; keep the location and the reason.
@@ -263,13 +334,22 @@ fn short_toml_error(e: toml::de::Error) -> String {
 
 fn validate(cfg: &Config) -> Result<(), String> {
     if !(16..=120).contains(&cfg.bar.height) {
-        return Err(format!("bar.height {} out of range (16-120)", cfg.bar.height));
+        return Err(format!(
+            "bar.height {} out of range (16-120)",
+            cfg.bar.height
+        ));
     }
     if !(6.0..=48.0).contains(&cfg.bar.font_size) {
-        return Err(format!("bar.font_size {} out of range (6-48)", cfg.bar.font_size));
+        return Err(format!(
+            "bar.font_size {} out of range (6-48)",
+            cfg.bar.font_size
+        ));
     }
     if !(8.0..=64.0).contains(&cfg.tasks.icon_size) {
-        return Err(format!("tasks.icon_size {} out of range (8-64)", cfg.tasks.icon_size));
+        return Err(format!(
+            "tasks.icon_size {} out of range (8-64)",
+            cfg.tasks.icon_size
+        ));
     }
     let probe = theme::preset("catppuccin-mocha").unwrap();
     for (name, c) in &cfg.custom {
@@ -280,11 +360,12 @@ fn validate(cfg: &Config) -> Result<(), String> {
             return Err(format!("custom.{name}: 'exec' is empty"));
         }
         parse_interval(&c.interval).map_err(|e| format!("custom.{name}: {e}"))?;
-        if let Some(col) = &c.color {
-            if theme::resolve_color(&probe, col).is_none() {
-                return Err(format!("custom.{name}.color: '{col}' is not a theme color name or #rrggbb"));
+        if let Some(col) = &c.color
+            && theme::resolve_color(&probe, col).is_none() {
+                return Err(format!(
+                    "custom.{name}.color: '{col}' is not a theme color name or #rrggbb"
+                ));
             }
-        }
     }
     Ok(())
 }
@@ -301,7 +382,10 @@ pub fn parse_interval(s: &str) -> Result<Duration, String> {
     } else {
         return Err(format!("interval '{s}' needs a unit, like 30s, 5m or 2h"));
     };
-    let n: f64 = num.trim().parse().map_err(|_| format!("interval '{s}' is not a number plus unit (30s, 5m, 2h)"))?;
+    let n: f64 = num
+        .trim()
+        .parse()
+        .map_err(|_| format!("interval '{s}' is not a number plus unit (30s, 5m, 2h)"))?;
     let secs = n * mult;
     if !(1.0..=86400.0).contains(&secs) {
         return Err(format!("interval '{s}' must be between 1s and 24h"));
@@ -324,7 +408,8 @@ pub fn set_theme(name: &str) -> Result<(), String> {
         }
         let is_theme = !in_table
             && !done
-            && t.strip_prefix("theme").is_some_and(|rest| rest.trim_start().starts_with('='));
+            && t.strip_prefix("theme")
+                .is_some_and(|rest| rest.trim_start().starts_with('='));
         if is_theme {
             out.push(new_line.clone());
             done = true;
@@ -341,8 +426,13 @@ pub fn set_theme(name: &str) -> Result<(), String> {
 }
 
 fn resolve(cfg: &Config) -> Result<Palette, String> {
-    let mut p = theme::preset(&cfg.theme)
-        .ok_or_else(|| format!("unknown theme '{}' (try: {})", cfg.theme, theme::PRESETS.join(", ")))?;
+    let mut p = theme::preset(&cfg.theme).ok_or_else(|| {
+        format!(
+            "unknown theme '{}' (try: {})",
+            cfg.theme,
+            theme::PRESETS.join(", ")
+        )
+    })?;
     macro_rules! ov {
         ($($f:ident),*) => {$(
             if let Some(s) = &cfg.colors.$f {
@@ -350,7 +440,9 @@ fn resolve(cfg: &Config) -> Result<Palette, String> {
             }
         )*};
     }
-    ov!(base, surface0, surface1, text, subtext, accent, pink, red, yellow, green, teal, lavender);
+    ov!(
+        base, surface0, surface1, text, subtext, accent, pink, red, yellow, green, teal, lavender
+    );
     Ok(p)
 }
 

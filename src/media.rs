@@ -1,5 +1,5 @@
-﻿//! Now-playing via Windows' system media transport controls (Spotify, browsers, etc).
-use std::sync::mpsc::{channel, Receiver, Sender};
+//! Now-playing via Windows' system media transport controls (Spotify, browsers, etc).
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -8,7 +8,7 @@ use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSessionManager as Manager,
     GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status,
 };
-use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 
 #[derive(Clone, Default, PartialEq)]
 pub struct Now {
@@ -63,7 +63,11 @@ fn read(s: &Session) -> Option<Now> {
     if title.is_empty() && artist.is_empty() {
         return None;
     }
-    Some(Now { title, artist, playing })
+    Some(Now {
+        title,
+        artist,
+        playing,
+    })
 }
 
 fn worker(state: Arc<Mutex<Option<Now>>>, rx: Receiver<Cmd>, ctx: eframe::egui::Context) {
@@ -83,11 +87,10 @@ fn worker(state: Arc<Mutex<Option<Now>>>, rx: Receiver<Cmd>, ctx: eframe::egui::
             std::thread::sleep(Duration::from_millis(250));
         }
         let now = sess.as_ref().and_then(read);
-        if let Ok(mut g) = state.lock() {
-            if *g != now {
+        if let Ok(mut g) = state.lock()
+            && *g != now {
                 *g = now;
                 ctx.request_repaint();
             }
-        }
     }
 }

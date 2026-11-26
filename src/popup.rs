@@ -4,8 +4,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Align2, Color32, FontId, Key, Modifiers, Pos2, Sense, ViewportBuilder, ViewportId};
+use eframe::egui::{
+    self, Align2, Color32, FontId, Key, Modifiers, Sense, ViewportBuilder, ViewportId,
+};
 
+use crate::appbar::{self, Mon};
 use crate::tasks::{self, IconImg, Task};
 use crate::theme::Palette;
 
@@ -15,60 +18,78 @@ pub enum Action {
     EndProcess(isize),
     CloseWindow(isize),
     TaskManager,
+    CloseDesktop,
     EditConfig,
     Quit,
 }
 
 impl Action {
     fn destructive(self) -> bool {
-        matches!(self, Action::CloseWindow(_) | Action::EndProcess(_) | Action::Quit)
+        matches!(
+            self,
+            Action::CloseWindow(_) | Action::EndProcess(_) | Action::CloseDesktop | Action::Quit
+        )
     }
 }
 
 #[derive(Default)]
 pub struct ContextMenu {
     pub open: bool,
-    pos: Pos2,
+    /// Top-left of the menu in physical screen pixels, and the monitor it belongs to.
+    x: i32,
+    y: i32,
+    mon: Mon,
     items: Vec<(&'static str, Action)>,
     seen_focus: bool,
     serial: u64,
 }
 
 impl ContextMenu {
-    pub fn open_at(&mut self, x: f32, y: f32, items: Vec<(&'static str, Action)>) {
-        if std::env::var_os("MOO_DEBUG").is_some() {
-            eprintln!("moo: context menu opened at x={x} y={y} items={}", items.len());
+    pub fn open_at(&mut self, x: i32, y: i32, mon: Mon, items: Vec<(&'static str, Action)>) {
+        if std::env::var_os("COWBAR_DEBUG").is_some() {
+            eprintln!(
+                "cowbar: context menu opened at x={x} y={y} items={}",
+                items.len()
+            );
         }
         self.open = true;
-        self.pos = egui::pos2(x, y);
+        self.x = x;
+        self.y = y;
+        self.mon = mon;
         self.items = items;
         self.seen_focus = false;
         self.serial += 1; // fresh window id, so it appears at the new spot
     }
 
-    pub fn show(&mut self, ctx: &egui::Context, pal: &Palette, screen_w: f32) -> Option<Action> {
+    pub fn show(&mut self, ctx: &egui::Context, pal: &Palette) -> Option<Action> {
         if !self.open {
             return None;
         }
         let (w, row) = (210.0_f32, 28.0_f32);
         let h = self.items.len() as f32 * row + 12.0;
-        let x = self.pos.x.min(screen_w - w - 4.0).max(0.0);
+        let s = self.mon.scale;
         let builder = ViewportBuilder::default()
-            .with_title("moo-context")
+            .with_title("cowbar-context")
             .with_decorations(false)
             .with_taskbar(false)
             .with_always_on_top()
             .with_active(true)
-            .with_position(egui::pos2(x, self.pos.y))
+            .with_position(egui::pos2(self.x as f32 / s, self.y as f32 / s))
             .with_inner_size([w, h]);
-        let id = ViewportId::from_hash_of(("moo-ctx", self.serial));
+        let id = ViewportId::from_hash_of(("cowbar-ctx", self.serial));
 
+        appbar::place_popup("cowbar-context", self.mon, self.x, self.y, w, h);
         let mut close = false;
         let mut chosen: Option<Action> = None;
         ctx.show_viewport_immediate(id, builder, |ui, _| {
             let rect = ui.max_rect();
             ui.painter().rect_filled(rect, 0.0, pal.base);
-            ui.painter().rect_stroke(rect, 0.0, egui::Stroke::new(1.0, pal.surface1), egui::StrokeKind::Inside);
+            ui.painter().rect_stroke(
+                rect,
+                0.0,
+                egui::Stroke::new(1.0, pal.surface1),
+                egui::StrokeKind::Inside,
+            );
 
             match ui.input(|i| i.viewport().focused) {
                 Some(true) => self.seen_focus = true,
@@ -91,7 +112,11 @@ impl ContextMenu {
                 if resp.hovered() {
                     ui.painter().rect_filled(rc, 3.0, pal.surface0);
                 }
-                let col: Color32 = if action.destructive() { pal.red } else { pal.text };
+                let col: Color32 = if action.destructive() {
+                    pal.red
+                } else {
+                    pal.text
+                };
                 ui.painter().text(
                     rc.left_center() + egui::vec2(10.0, 0.0),
                     Align2::LEFT_CENTER,
@@ -99,11 +124,15 @@ impl ContextMenu {
                     FontId::monospace(13.0),
                     col,
                 );
-                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                if resp
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked()
+                {
                     chosen = Some(*action);
                 }
             }
         });
+        appbar::place_popup("cowbar-context", self.mon, self.x, self.y, w, h);
         if chosen.is_some() || close {
             self.open = false;
         }
@@ -139,17 +168,16 @@ impl Preview {
         }
     }
 
-    /// Call every frame. `hovered` is the task under the mouse and the x position of its icon.
-    /// Passing None (or simply not hovering) makes the popup disappear.
+    /// Call every frame. `hovered` is (task, x of its icon in physical pixels, its monitor, y of
+    /// the popup's top in physical pixels). Passing None (or simply not hovering) makes the
+    /// popup disappear.
     pub fn update(
         &mut self,
         ctx: &egui::Context,
-        hovered: Option<(&Task, f32)>,
-        bar_height: i32,
+        hovered: Option<(&Task, i32, Mon, i32)>,
         pal: &Palette,
-        screen_w: f32,
     ) {
-        let Some((t, ax)) = hovered else {
+        let Some((t, ax, mon, y_px)) = hovered else {
             self.hwnd = 0;
             self.tex = None;
             return;
@@ -165,56 +193,71 @@ impl Preview {
             ctx.request_repaint_after(Duration::from_millis(80));
             return;
         }
-        if std::env::var_os("MOO_DEBUG").is_some() && self.last.is_none() {
-            eprintln!("moo: preview showing for hwnd {} '{}' at x={ax}", t.hwnd, t.title);
+        if std::env::var_os("COWBAR_DEBUG").is_some() && self.last.is_none() {
+            eprintln!(
+                "cowbar: preview showing for hwnd {} '{}' at x={ax}",
+                t.hwnd, t.title
+            );
         }
 
         // Pick up a finished capture (only if it is still for the hovered window).
         let done = self.pending.lock().ok().and_then(|mut g| g.take());
-        if let Some((h, img)) = done {
-            if h == self.hwnd {
+        if let Some((h, img)) = done
+            && h == self.hwnd {
                 let ci = egui::ColorImage::from_rgba_unmultiplied([img.w, img.h], &img.rgba);
-                self.tex = Some(ctx.load_texture("moo-preview", ci, egui::TextureOptions::LINEAR));
+                self.tex =
+                    Some(ctx.load_texture("cowbar-preview", ci, egui::TextureOptions::LINEAR));
                 self.img = [img.w, img.h];
             }
-        }
         // Start a new capture on a worker thread: a hung window must never freeze the bar.
         let minimized = tasks::is_minimized(t.hwnd);
-        let due = self.last.map_or(true, |l| l.elapsed() > REFRESH);
+        let due = self.last.is_none_or(|l| l.elapsed() > REFRESH);
         if !minimized && due && !self.inflight.swap(true, Ordering::SeqCst) {
             self.last = Some(Instant::now());
-            let (hwnd, pending, flag, c) = (t.hwnd, self.pending.clone(), self.inflight.clone(), ctx.clone());
+            let (hwnd, pending, flag, c) = (
+                t.hwnd,
+                self.pending.clone(),
+                self.inflight.clone(),
+                ctx.clone(),
+            );
             std::thread::spawn(move || {
-                if let Some(img) = tasks::capture(hwnd, THUMB_W) {
-                    if let Ok(mut g) = pending.lock() {
+                if let Some(img) = tasks::capture(hwnd, THUMB_W)
+                    && let Ok(mut g) = pending.lock() {
                         *g = Some((hwnd, img));
                     }
-                }
                 flag.store(false, Ordering::SeqCst);
                 c.request_repaint();
             });
         }
         ctx.request_repaint_after(Duration::from_millis(250));
 
-        let ppp = ctx.pixels_per_point();
+        let s = mon.scale;
         let w = 300.0_f32;
         let inner_w = w - 16.0;
-        let aspect = if self.img[1] > 0 { self.img[0] as f32 / self.img[1] as f32 } else { 1.0 };
+        let aspect = if self.img[1] > 0 {
+            self.img[0] as f32 / self.img[1] as f32
+        } else {
+            1.0
+        };
         let has_img = self.tex.is_some() && self.img[0] > 0;
-        let img_h = if has_img { (inner_w / aspect).min(190.0) } else { 0.0 };
+        let img_h = if has_img {
+            (inner_w / aspect).min(190.0)
+        } else {
+            0.0
+        };
         let h = 8.0 + 20.0 + if has_img { 6.0 + img_h } else { 0.0 } + 8.0;
-        let x = (ax - w / 2.0).clamp(4.0, (screen_w - w - 4.0).max(4.0));
-        let y = (bar_height as f32 + 4.0) / ppp;
+        let x_px = ax - (w * s / 2.0) as i32;
 
         let builder = ViewportBuilder::default()
-            .with_title("moo-preview")
+            .with_title("cowbar-preview")
             .with_decorations(false)
             .with_taskbar(false)
             .with_always_on_top()
             .with_active(false)
             .with_mouse_passthrough(true)
-            .with_position(egui::pos2(x, y))
+            .with_position(egui::pos2(x_px as f32 / s, y_px as f32 / s))
             .with_inner_size([w, h]);
+        appbar::place_popup("cowbar-preview", mon, x_px, y_px, w, h);
 
         let title = if t.title.chars().count() > 38 {
             let head: String = t.title.chars().take(37).collect();
@@ -223,34 +266,52 @@ impl Preview {
             t.title.clone()
         };
         let tex = self.tex.clone();
-        ctx.show_viewport_immediate(ViewportId::from_hash_of("moo-preview"), builder, |ui, _| {
-            let rect = ui.max_rect();
-            ui.painter().rect_filled(rect, 0.0, pal.base);
-            ui.painter().rect_stroke(rect, 0.0, egui::Stroke::new(1.0, pal.surface1), egui::StrokeKind::Inside);
-            let label = if minimized { format!("{title}  (minimized)") } else { title.clone() };
-            ui.painter().text(
-                egui::pos2(rect.left() + 8.0, rect.top() + 18.0),
-                Align2::LEFT_CENTER,
-                label,
-                FontId::monospace(12.0),
-                pal.text,
-            );
-            if let Some(tex) = &tex {
-                if has_img {
-                    let dw = (img_h * aspect).min(inner_w);
-                    let r = egui::Rect::from_min_size(
-                        egui::pos2(rect.center().x - dw / 2.0, rect.top() + 34.0),
-                        egui::vec2(dw, img_h),
-                    );
-                    ui.painter().image(
-                        tex.id(),
-                        r,
-                        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                        Color32::WHITE,
-                    );
-                    ui.painter().rect_stroke(r, 0.0, egui::Stroke::new(1.0, pal.surface0), egui::StrokeKind::Outside);
-                }
-            }
-        });
+        ctx.show_viewport_immediate(
+            ViewportId::from_hash_of("cowbar-preview"),
+            builder,
+            |ui, _| {
+                let rect = ui.max_rect();
+                ui.painter().rect_filled(rect, 0.0, pal.base);
+                ui.painter().rect_stroke(
+                    rect,
+                    0.0,
+                    egui::Stroke::new(1.0, pal.surface1),
+                    egui::StrokeKind::Inside,
+                );
+                let label = if minimized {
+                    format!("{title}  (minimized)")
+                } else {
+                    title.clone()
+                };
+                ui.painter().text(
+                    egui::pos2(rect.left() + 8.0, rect.top() + 18.0),
+                    Align2::LEFT_CENTER,
+                    label,
+                    FontId::monospace(12.0),
+                    pal.text,
+                );
+                if let Some(tex) = &tex
+                    && has_img {
+                        let dw = (img_h * aspect).min(inner_w);
+                        let r = egui::Rect::from_min_size(
+                            egui::pos2(rect.center().x - dw / 2.0, rect.top() + 34.0),
+                            egui::vec2(dw, img_h),
+                        );
+                        ui.painter().image(
+                            tex.id(),
+                            r,
+                            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                            Color32::WHITE,
+                        );
+                        ui.painter().rect_stroke(
+                            r,
+                            0.0,
+                            egui::Stroke::new(1.0, pal.surface0),
+                            egui::StrokeKind::Outside,
+                        );
+                    }
+            },
+        );
+        appbar::place_popup("cowbar-preview", mon, x_px, y_px, w, h);
     }
 }

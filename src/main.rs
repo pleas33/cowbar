@@ -1,28 +1,42 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod appbar;
+mod audio;
 mod config;
+mod fullscreen;
+mod health;
 mod hotkey;
 mod media;
 mod menu;
+mod picker;
 mod popup;
+mod sampler;
 mod scripts;
+mod startup;
 mod tasks;
 mod theme;
 mod volume;
 mod welcome;
+mod workspaces;
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant, SystemTime};
 
-use eframe::egui::{self, Align, Color32, Layout, RichText, UiBuilder};
+use eframe::egui::{
+    self, Align, Color32, Layout, RichText, UiBuilder, ViewportBuilder, ViewportId,
+};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use sysinfo::System;
 use windows::Win32::Foundation::HWND;
 
-struct Moo {
+struct Cowbar {
+    /// The bar on the primary monitor (the window eframe created).
     guard: appbar::AppBarGuard,
-    /// Height the bar was docked with; changing `bar.height` needs a restart.
+    /// Bars on the other monitors; `guards[i]` belongs to `mons[i + 1]`. `None` until the
+    /// window exists and has been registered.
+    guards: Vec<Option<appbar::AppBarGuard>>,
+    mons: Vec<appbar::Mon>,
+    mons_at: Instant,
+    /// Height the bars were docked with; changing `bar.height` needs a restart.
     docked_height: i32,
     loaded: config::Loaded,
     cfg_mtime: Option<SystemTime>,
@@ -30,24 +44,41 @@ struct Moo {
     cfg_error: Option<String>,
     applied_font: Option<(String, f32)>,
     tasks: Vec<tasks::Task>,
-    tasks_at: Instant,
     icons: HashMap<isize, (Option<egui::TextureHandle>, Instant)>,
-    sys: System,
-    sys_at: Instant,
-    vol: volume::Volume,
+    /// Slow system queries run on their own thread; the UI only reads its latest snapshot.
+    sampler: sampler::Sampler,
+    snap_gen: u64,
+    cpu: f32,
+    used_gb: f64,
+    total_gb: f64,
     vol_val: Option<(u32, bool)>,
+    desks: workspaces::Desktops,
+    /// The desktop is currently shown (windows hidden by the show-desktop strip).
+    desktop_up: bool,
+    desktop_toggled_at: Instant,
+    /// (desktop being shown, desktop the user right-clicked) while the "Close desktop" menu is up.
+    pending_close: Option<(usize, usize)>,
     menu: menu::Menu,
     media: media::Media,
     scripts: scripts::Scripts,
     welcome: welcome::Welcome,
     ctx_menu: popup::ContextMenu,
+    picker: picker::OutputPicker,
+    /// An error from the audio worker, shown in the red config pill on the next frame.
+    audio_errors: std::sync::Arc<std::sync::Mutex<Option<String>>>,
     preview: popup::Preview,
+    /// The task icon under the mouse this frame: (task, icon centre x in physical screen pixels,
+    /// monitor index).
+    hover: Option<(tasks::Task, i32, usize)>,
     dbg_pos: Option<egui::Pos2>,
     dbg_hover: Option<String>,
+    dbg_bar: HashMap<usize, String>,
 }
 
 fn mtime() -> Option<SystemTime> {
-    std::fs::metadata(config::path()).and_then(|m| m.modified()).ok()
+    std::fs::metadata(config::path())
+        .and_then(|m| m.modified())
+        .ok()
 }
 
 fn open_config() {
@@ -62,8 +93,8 @@ fn open_task_manager() {
 
 /// Open the Windows "Properties" sheet (the same one Explorer shows) for a file or folder.
 fn show_properties(path: &std::path::Path) {
+    use windows::Win32::UI::Shell::{SEE_MASK_INVOKEIDLIST, SHELLEXECUTEINFOW, ShellExecuteExW};
     use windows::core::PCWSTR;
-    use windows::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_INVOKEIDLIST, SHELLEXECUTEINFOW};
     let wide = |s: &std::ffi::OsStr| -> Vec<u16> {
         use std::os::windows::ffi::OsStrExt;
         s.encode_wide().chain(std::iter::once(0)).collect()
@@ -87,11 +118,20 @@ fn exe_path() -> Option<std::path::PathBuf> {
     std::env::current_exe().ok()
 }
 
-impl Moo {
+fn read_monitors() -> Vec<appbar::Mon> {
+    let m = appbar::monitors();
+    if m.is_empty() {
+        vec![appbar::Mon::fallback()]
+    } else {
+        m
+    }
+}
+
+impl Cowbar {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let hwnd = match cc.window_handle().map(|h| h.as_raw()) {
             Ok(RawWindowHandle::Win32(h)) => HWND(h.hwnd.get() as *mut _),
-            _ => panic!("moo: no Win32 window handle"),
+            _ => panic!("cowbar: no Win32 window handle"),
         };
         let (loaded, cfg_error) = match config::load() {
             Ok(l) => (l, None),
@@ -99,38 +139,60 @@ impl Moo {
         };
         let docked_height = loaded.cfg.bar.height;
         let first_run = loaded.first_run;
-        let guard = appbar::AppBarGuard::dock_top(hwnd, docked_height);
-        let mut sys = System::new().expect("moo: sysinfo unsupported on this platform");
-        sys.refresh_cpu_usage();
-        sys.refresh_memory();
-        let mut vol = volume::Volume::new();
+        let mons = read_monitors();
+        let mut guard = appbar::AppBarGuard::register(hwnd);
+        appbar::take_over_taskbar(hwnd, loaded.cfg.bar.hide_taskbar);
+        let primary_h = docked_height;
+        guard.place_on(mons[0], primary_h);
+
         let mut me = Self {
             guard,
+            guards: Vec::new(),
+            mons,
+            mons_at: Instant::now(),
             docked_height,
             loaded,
             cfg_mtime: mtime(),
             cfg_checked: Instant::now(),
             cfg_error,
             applied_font: None,
-            tasks: tasks::list(),
-            tasks_at: Instant::now(),
+            tasks: Vec::new(),
             icons: HashMap::new(),
-            sys,
-            sys_at: Instant::now(),
-            vol_val: vol.read(),
-            vol,
+            sampler: sampler::Sampler::start(cc.egui_ctx.clone()),
+            snap_gen: 0,
+            cpu: 0.0,
+            used_gb: 0.0,
+            total_gb: 0.0,
+            vol_val: None,
             menu: menu::Menu::default(),
             media: media::Media::start(cc.egui_ctx.clone()),
             scripts: scripts::Scripts::default(),
             welcome: welcome::Welcome { open: first_run },
             ctx_menu: popup::ContextMenu::default(),
+            picker: picker::OutputPicker::default(),
+            audio_errors: std::sync::Arc::new(std::sync::Mutex::new(None)),
             preview: popup::Preview::new(),
+            hover: None,
             dbg_pos: None,
             dbg_hover: None,
+            dbg_bar: HashMap::new(),
+            desks: workspaces::Desktops::default(),
+            desktop_up: false,
+            desktop_toggled_at: Instant::now() - Duration::from_secs(5),
+            pending_close: None,
         };
         me.scripts.apply(&me.loaded.cfg.custom, &cc.egui_ctx);
-        hotkey::configure(me.loaded.cfg.launcher.win_space, me.loaded.cfg.launcher.block_start);
+        hotkey::configure(
+            me.loaded.cfg.launcher.win_space,
+            me.loaded.cfg.launcher.block_start,
+            me.loaded.cfg.tasks.enabled && me.loaded.cfg.tasks.keys,
+            me.loaded.cfg.workspaces.enabled && me.loaded.cfg.workspaces.keys,
+        );
         hotkey::start(cc.egui_ctx.clone());
+        health::register_ui_thread();
+        health::start();
+        fullscreen::set_enabled(me.loaded.cfg.bar.hide_in_fullscreen);
+        fullscreen::start();
         me.apply_style(&cc.egui_ctx);
         me
     }
@@ -152,9 +214,50 @@ impl Moo {
                 self.cfg_error = None;
                 self.apply_style(ctx);
                 self.scripts.apply(&self.loaded.cfg.custom, ctx);
-                hotkey::configure(self.loaded.cfg.launcher.win_space, self.loaded.cfg.launcher.block_start);
+                appbar::set_hide(self.loaded.cfg.bar.hide_taskbar);
+                fullscreen::set_enabled(self.loaded.cfg.bar.hide_in_fullscreen);
+                hotkey::configure(
+                    self.loaded.cfg.launcher.win_space,
+                    self.loaded.cfg.launcher.block_start,
+                    self.loaded.cfg.tasks.enabled && self.loaded.cfg.tasks.keys,
+                    self.loaded.cfg.workspaces.enabled && self.loaded.cfg.workspaces.keys,
+                );
             }
             Err(e) => self.cfg_error = Some(e),
+        }
+    }
+
+    /// Notice monitors being plugged in, removed or rearranged, and re-dock.
+    fn refresh_monitors(&mut self) {
+        if self.mons_at.elapsed() < Duration::from_secs(2) {
+            return;
+        }
+        self.mons_at = Instant::now();
+        let fresh = read_monitors();
+        if fresh != self.mons {
+            self.mons = fresh;
+            self.guard.place_on(self.mons[0], self.docked_height);
+            // Dropping the guards releases their space; the windows re-register next frame.
+            self.guards.clear();
+        }
+    }
+
+    /// Register and place the bar window for monitor `idx` (1 and up) once it exists.
+    fn dock_secondary(&mut self, idx: usize, title: &str) {
+        let mon = self.mons[idx];
+        let bar_h = self.bar_h_px(mon);
+        if self.guards.len() < idx {
+            self.guards.resize_with(idx, || None);
+        }
+        match &mut self.guards[idx - 1] {
+            Some(g) => g.ensure_position(),
+            slot @ None => {
+                if let Some(h) = appbar::find_window(title) {
+                    let mut g = appbar::AppBarGuard::register(h);
+                    g.place_on(mon, bar_h);
+                    *slot = Some(g);
+                }
+            }
         }
     }
 
@@ -170,13 +273,21 @@ impl Moo {
             let mut fonts = egui::FontDefinitions::default();
             match std::fs::read(&path) {
                 Ok(bytes) => {
-                    fonts.font_data.insert("user".into(), std::sync::Arc::new(egui::FontData::from_owned(bytes)));
+                    fonts.font_data.insert(
+                        "user".into(),
+                        std::sync::Arc::new(egui::FontData::from_owned(bytes)),
+                    );
                     for fam in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
-                        fonts.families.entry(fam).or_default().insert(0, "user".into());
+                        fonts
+                            .families
+                            .entry(fam)
+                            .or_default()
+                            .insert(0, "user".into());
                     }
                 }
                 Err(_) => {
-                    self.cfg_error = Some(format!("font not found: {path} (using the default font)"));
+                    self.cfg_error =
+                        Some(format!("font not found: {path} (using the default font)"));
                 }
             }
             ctx.set_fonts(fonts);
@@ -187,91 +298,121 @@ impl Moo {
         ctx.all_styles_mut(|style| {
             style.visuals.override_text_color = Some(text);
             style.spacing.item_spacing = egui::vec2(4.0, 0.0);
-            for (_, f) in style.text_styles.iter_mut() {
+            for f in style.text_styles.values_mut() {
                 f.size = size;
             }
         });
     }
 
-    /// Load icons for new windows, retry failed ones occasionally, drop closed ones.
-    fn refresh_icons(&mut self, ctx: &egui::Context) {
-        self.icons.retain(|h, _| self.tasks.iter().any(|t| t.hwnd == *h));
-        for t in &self.tasks {
-            let need = match self.icons.get(&t.hwnd) {
-                None => true,
-                Some((None, at)) => at.elapsed() > Duration::from_secs(3),
-                Some(_) => false,
-            };
-            if !need {
-                continue;
-            }
-            let tex = tasks::icon_for(t.hwnd).map(|img| {
+    /// Adopt the sampler's newest snapshot. Cheap: it only copies what the sampler already gathered.
+    fn adopt_snapshot(&mut self, ctx: &egui::Context) {
+        if self
+            .sampler
+            .generation
+            .load(std::sync::atomic::Ordering::SeqCst)
+            == self.snap_gen
+        {
+            return;
+        }
+        let mut snap = self.sampler.take();
+        self.snap_gen = self
+            .sampler
+            .generation
+            .load(std::sync::atomic::Ordering::SeqCst);
+        self.tasks = std::mem::take(&mut snap.tasks);
+        self.desks = snap.desks;
+        self.vol_val = snap.vol;
+        self.cpu = snap.cpu;
+        self.used_gb = snap.used_gb;
+        self.total_gb = snap.total_gb;
+        // Our own click just toggled show-desktop; for a moment Windows still reports the old state.
+        if self.desktop_toggled_at.elapsed() > Duration::from_millis(900) {
+            self.desktop_up = snap.desktop_up;
+        }
+        self.icons
+            .retain(|h, _| self.tasks.iter().any(|t| t.hwnd == *h));
+        for (h, img) in snap.new_icons {
+            let tex = img.map(|img| {
                 let ci = egui::ColorImage::from_rgba_unmultiplied([img.w, img.h], &img.rgba);
-                ctx.load_texture(format!("icon-{}", t.hwnd), ci, egui::TextureOptions::LINEAR)
+                ctx.load_texture(format!("icon-{h}"), ci, egui::TextureOptions::LINEAR)
             });
-            self.icons.insert(t.hwnd, (tex, Instant::now()));
+            self.icons.insert(h, (tex, Instant::now()));
         }
     }
-}
 
-fn pill<R>(ui: &mut egui::Ui, fill: Color32, radius: u8, add: impl FnOnce(&mut egui::Ui) -> R) -> egui::InnerResponse<R> {
-    egui::Frame::new()
-        .fill(fill)
-        .corner_radius(radius)
-        .inner_margin(egui::Margin::symmetric(9, 3))
-        .show(ui, add)
-}
-
-fn truncate(s: &str, max: usize) -> String {
-    if s.chars().count() <= max {
-        s.to_string()
-    } else {
-        let head: String = s.chars().take(max.saturating_sub(1)).collect();
-        format!("{head}…")
+    /// Bar height in physical pixels on `mon`. `bar.height` is given for the primary monitor; other
+    /// monitors get the same height in points, so the bars look the same size on every screen.
+    fn bar_h_px(&self, mon: appbar::Mon) -> i32 {
+        let base = self.mons.first().map_or(1.0, |m| m.scale).max(0.5);
+        ((self.docked_height as f32 / base) * mon.scale)
+            .round()
+            .max(16.0) as i32
     }
-}
 
-impl eframe::App for Moo {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    /// Open the output picker with its right edge at `right_px`, `y_px` (physical screen pixels).
+    fn open_picker(&mut self, right_px: i32, y_px: i32, mon: appbar::Mon) {
+        self.picker.open_at(right_px, y_px, mon);
+    }
+
+    /// Draw one bar. `idx` is the monitor (0 = primary); the bar fills `ui`'s window.
+    fn draw_bar(
+        &mut self,
+        ui: &mut egui::Ui,
+        idx: usize,
+        pal: theme::Palette,
+        cfg: &config::Config,
+    ) {
         let ctx = ui.ctx().clone();
-        self.guard.ensure_position();
-        if hotkey::take() {
-            self.menu.toggle();
-        }
-        self.check_config(&ctx);
-        if self.tasks_at.elapsed() > Duration::from_millis(500) {
-            self.tasks = tasks::list();
-            self.tasks_at = Instant::now();
-            self.refresh_icons(&ctx);
-        }
-        if self.sys_at.elapsed() > Duration::from_secs(2) {
-            self.sys.refresh_cpu_usage();
-            self.sys.refresh_memory();
-            self.vol_val = self.vol.read();
-            self.sys_at = Instant::now();
-        }
-        ctx.request_repaint_after(Duration::from_millis(500));
-
-        let pal = self.loaded.pal;
-        let cfg = self.loaded.cfg.clone();
+        let ppp = ctx.pixels_per_point();
+        let mon = self.mons[idx.min(self.mons.len() - 1)];
+        // This bar's window sits at the monitor's top-left, so a local point maps to a physical
+        // screen pixel by scaling with this window's own pixels-per-point. Popups are positioned
+        // in physical pixels, because points mean different things on differently scaled screens.
+        let to_px = move |x: f32| mon.left + (x * ppp).round() as i32;
         let radius = cfg.bar.radius;
+        if std::env::var_os("COWBAR_DEBUG").is_some() {
+            use std::sync::atomic::{AtomicU32, Ordering};
+            static SEEN: AtomicU32 = AtomicU32::new(0);
+            let bit = 1u32 << idx.min(31);
+            if SEEN.fetch_or(bit, Ordering::Relaxed) & bit == 0 {
+                let native = ctx.input(|i| i.viewport().native_pixels_per_point);
+                eprintln!(
+                    "cowbar: bar {idx}: ppp={ppp} native_ppp={native:?} ui_rect={:?} mon={mon:?}",
+                    ui.max_rect()
+                );
+            }
+        }
 
         let rect = ui.max_rect();
         ui.painter().rect_filled(rect, 0.0, pal.base);
         if cfg.bar.border {
             ui.painter().line_segment(
-                [rect.left_bottom() - egui::vec2(0.0, 1.0), rect.right_bottom() - egui::vec2(0.0, 1.0)],
+                [
+                    rect.left_bottom() - egui::vec2(0.0, 1.0),
+                    rect.right_bottom() - egui::vec2(0.0, 1.0),
+                ],
                 egui::Stroke::new(1.0, pal.surface1),
             );
         }
 
         let inner = rect.shrink2(egui::vec2(4.0, 3.0));
+        let popup_y = mon.top + self.bar_h_px(mon) + (2.0 * mon.scale) as i32;
 
-        // Left: launcher button + open programs (icons only).
+        // Left: launcher button + open programs (icons only). Desktop pills sit between this
+        // area and the clock, so the program list stops short of them.
         let center_left = rect.center().x - 130.0 - 12.0;
-        let left_rect = egui::Rect::from_min_max(inner.min, egui::pos2(center_left, inner.max.y));
+        let (ws_slot, ws_gap) = (26.0_f32, 4.0_f32);
+        let ws_w = if cfg.workspaces.enabled {
+            (self.desks.count + 1) as f32 * (ws_slot + ws_gap) + 8.0
+        } else {
+            0.0
+        };
+        let left_rect =
+            egui::Rect::from_min_max(inner.min, egui::pos2(center_left - ws_w, inner.max.y));
         let mut left = ui.new_child(
-            UiBuilder::new().max_rect(left_rect).layout(Layout::left_to_right(Align::Center)),
+            UiBuilder::new()
+                .max_rect(left_rect)
+                .layout(Layout::left_to_right(Align::Center)),
         );
         left.set_clip_rect(left_rect);
         let brand = pill(&mut left, pal.accent, radius, |ui| {
@@ -282,27 +423,26 @@ impl eframe::App for Moo {
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text("click: menu    right-click: options");
         if brand.clicked() {
+            self.menu.mon = mon;
             self.menu.toggle();
         }
-        if brand.secondary_clicked() {
-            if let Some(p) = brand.interact_pointer_pos() {
-                let ppp = ctx.pixels_per_point();
+        if brand.secondary_clicked()
+            && let Some(p) = brand.interact_pointer_pos() {
                 self.ctx_menu.open_at(
-                    p.x,
-                    (self.docked_height as f32 + 2.0) / ppp,
+                    to_px(p.x),
+                    popup_y,
+                    mon,
                     vec![
                         ("Task Manager", popup::Action::TaskManager),
                         ("Edit config", popup::Action::EditConfig),
-                        ("moo properties", popup::Action::Focus(-1)),
-                        ("Quit moo", popup::Action::Quit),
+                        ("cowbar properties", popup::Action::Focus(-1)),
+                        ("Quit cowbar", popup::Action::Quit),
                     ],
                 );
             }
-        }
         left.add_space(6.0);
 
         let mut clicked: Option<tasks::Task> = None;
-        let mut hovered: Option<(tasks::Task, f32)> = None;
         let icon_size = cfg.tasks.icon_size;
         let slot = egui::vec2(icon_size + 12.0, (icon_size + 8.0).min(inner.height()));
         if cfg.tasks.enabled {
@@ -310,13 +450,13 @@ impl eframe::App for Moo {
                 let (rect, resp) = left.allocate_exact_size(slot, egui::Sense::click());
                 let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                 if resp.hovered() && !self.ctx_menu.open {
-                    hovered = Some((t.clone(), rect.center().x));
+                    self.hover = Some((t.clone(), to_px(rect.center().x), idx));
                 }
                 if resp.secondary_clicked() {
-                    let ppp = ctx.pixels_per_point();
                     self.ctx_menu.open_at(
-                        rect.left(),
-                        (self.docked_height as f32 + 2.0) / ppp,
+                        to_px(rect.left()),
+                        popup_y,
+                        mon,
                         vec![
                             ("Switch to", popup::Action::Focus(t.hwnd)),
                             ("Close window", popup::Action::CloseWindow(t.hwnd)),
@@ -330,15 +470,39 @@ impl eframe::App for Moo {
                 } else if resp.hovered() {
                     p.rect_filled(rect, radius, pal.surface0.gamma_multiply(0.6));
                 }
-                let icon_rect = egui::Rect::from_center_size(rect.center() - egui::vec2(0.0, 1.0), egui::vec2(icon_size, icon_size));
+                let icon_rect = egui::Rect::from_center_size(
+                    rect.center() - egui::vec2(0.0, 1.0),
+                    egui::vec2(icon_size, icon_size),
+                );
                 match self.icons.get(&t.hwnd) {
                     Some((Some(tex), _)) => {
-                        let tint = if t.focused || resp.hovered() { Color32::WHITE } else { Color32::from_gray(215) };
-                        p.image(tex.id(), icon_rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), tint);
+                        let tint = if t.focused || resp.hovered() {
+                            Color32::WHITE
+                        } else {
+                            Color32::from_gray(215)
+                        };
+                        p.image(
+                            tex.id(),
+                            icon_rect,
+                            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                            tint,
+                        );
                     }
                     _ => {
-                        let initial = t.title.chars().next().unwrap_or('?').to_uppercase().to_string();
-                        p.text(icon_rect.center(), egui::Align2::CENTER_CENTER, initial, egui::FontId::proportional(13.0), pal.accent);
+                        let initial = t
+                            .title
+                            .chars()
+                            .next()
+                            .unwrap_or('?')
+                            .to_uppercase()
+                            .to_string();
+                        p.text(
+                            icon_rect.center(),
+                            egui::Align2::CENTER_CENTER,
+                            initial,
+                            egui::FontId::proportional(13.0),
+                            pal.accent,
+                        );
                     }
                 }
                 if t.focused {
@@ -355,13 +519,75 @@ impl eframe::App for Moo {
         }
         if let Some(t) = clicked {
             tasks::activate(&t);
-            self.tasks_at = Instant::now() - Duration::from_secs(1);
+            self.sampler.poke();
         }
 
-        // Right: laid out right-to-left, so the first item added is the rightmost.
-        let mut right = ui.new_child(
-            UiBuilder::new().max_rect(inner).layout(Layout::right_to_left(Align::Center)),
+        // Right: laid out right-to-left, so the first item added is the rightmost. The last 18 px
+        // of the bar belong to the show-desktop strip.
+        let strip_w = 18.0_f32;
+        let right_rect = egui::Rect::from_min_max(
+            inner.min,
+            egui::pos2(inner.max.x - strip_w - 2.0, inner.max.y),
         );
+        let mut right = ui.new_child(
+            UiBuilder::new()
+                .max_rect(right_rect)
+                .layout(Layout::right_to_left(Align::Center)),
+        );
+
+        // Show desktop: a strip at the far top-right corner, like the thin button at the right
+        // end of the Windows taskbar. Click to hide every window, click again to bring them back.
+        // It is a faint divider at rest, fades in on hover, and stays lit while the desktop is
+        // shown. The whole height and width of the strip is clickable, corner included.
+        let strip =
+            egui::Rect::from_min_max(egui::pos2(rect.max.x - strip_w, rect.min.y), rect.max);
+        let strip_id = ui.scope_id().with(("show-desktop", idx));
+        let strip_resp = ui
+            .interact(strip, strip_id, egui::Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(if self.desktop_up {
+                "bring windows back"
+            } else {
+                "show desktop"
+            });
+        let hot = ctx.animate_bool_with_time(strip_id.with("hover"), strip_resp.hovered(), 0.14);
+        let lit = ctx.animate_bool_with_time(strip_id.with("lit"), self.desktop_up, 0.2);
+        // Divider: always there, so the strip can be found.
+        ui.painter().line_segment(
+            [
+                strip.left_top() + egui::vec2(0.0, 6.0),
+                strip.left_bottom() - egui::vec2(0.0, 7.0),
+            ],
+            egui::Stroke::new(1.0, pal.surface1.gamma_multiply(0.55 + 0.45 * hot)),
+        );
+        if hot > 0.0 {
+            ui.painter()
+                .rect_filled(strip, 0.0, pal.surface0.gamma_multiply(0.85 * hot));
+        }
+        if lit > 0.0 {
+            // A little "windows hidden" marker: a slim accent bar down the strip's centre.
+            let bar = egui::Rect::from_center_size(
+                strip.center(),
+                egui::vec2(4.0, strip.height() - 12.0),
+            );
+            ui.painter()
+                .rect_filled(bar, 2.0, pal.accent.gamma_multiply(lit));
+        } else if hot > 0.0 {
+            // On hover, a faint outline of a window hints at what the strip does.
+            let w = egui::Rect::from_center_size(strip.center(), egui::vec2(8.0, 10.0));
+            ui.painter().rect_stroke(
+                w,
+                1.0,
+                egui::Stroke::new(1.0, pal.subtext.gamma_multiply(hot)),
+                egui::StrokeKind::Inside,
+            );
+        }
+        if strip_resp.clicked() && self.desktop_toggled_at.elapsed() > Duration::from_millis(450) {
+            // A second click inside 450 ms would toggle straight back, so it is ignored.
+            self.desktop_toggled_at = Instant::now();
+            self.desktop_up = !self.desktop_up;
+            std::thread::spawn(workspaces::toggle_show_desktop);
+        }
 
         if let Some(err) = self.cfg_error.clone() {
             let r = pill(&mut right, pal.red, radius, |ui| {
@@ -377,30 +603,36 @@ impl eframe::App for Moo {
         }
 
         if cfg.ram.enabled {
-            let used = self.sys.used_memory() as f64 / 1e9;
-            let total = self.sys.total_memory() as f64 / 1e9;
+            let used = self.used_gb;
+            let total = self.total_gb;
             pill(&mut right, pal.surface0, radius, |ui| {
                 ui.label(RichText::new(format!("RAM {used:.1}/{total:.1} GB")).color(pal.yellow));
             });
         }
         if cfg.cpu.enabled {
-            let cpu = self.sys.global_cpu_usage();
+            let cpu = self.cpu;
             pill(&mut right, pal.surface0, radius, |ui| {
                 ui.label(RichText::new(format!("CPU {cpu:.0}%")).color(pal.green));
             });
         }
-        if cfg.volume.enabled {
-            if let Some((pct, muted)) = self.vol_val {
-                pill(&mut right, pal.surface0, radius, |ui| {
+        if cfg.volume.enabled
+            && let Some((pct, muted)) = self.vol_val {
+                let r = pill(&mut right, pal.surface0, radius, |ui| {
                     let (txt, col) = if muted {
                         ("VOL muted".to_string(), pal.red)
                     } else {
                         (format!("VOL {pct}%"), pal.teal)
                     };
                     ui.label(RichText::new(txt).color(col));
-                });
+                })
+                .response
+                .interact(egui::Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text("click: choose audio output");
+                if r.clicked() {
+                    self.open_picker(to_px(r.rect.right()), popup_y, mon);
+                }
             }
-        }
 
         // Script modules: sit just left of the clock side, in alphabetical order.
         for (name, c, out) in self.scripts.items() {
@@ -420,18 +652,22 @@ impl eframe::App for Moo {
             if clickable {
                 r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
             }
-            let tip = if out.tooltip.is_empty() { name.clone() } else { format!("{name}\n{}", out.tooltip) };
+            let tip = if out.tooltip.is_empty() {
+                name.clone()
+            } else {
+                format!("{name}\n{}", out.tooltip)
+            };
             r = r.on_hover_text(tip);
-            if r.clicked() {
-                if let Some(cmd) = &c.on_click {
+            if r.clicked()
+                && let Some(cmd) = &c.on_click {
                     scripts::fire(cmd);
                 }
-            }
         }
 
-        // Media pill: prev / play-pause / next + "artist - title". Hidden when nothing plays.
-        if cfg.media.enabled {
-            if let Some(now) = self.media.now() {
+        // Media pill: "artist - title", prev / play-pause / next, and an arrow that opens the
+        // audio output picker. Hidden when nothing plays.
+        if cfg.media.enabled
+            && let Some(now) = self.media.now() {
                 let label = if now.artist.is_empty() {
                     now.title.clone()
                 } else {
@@ -439,11 +675,40 @@ impl eframe::App for Moo {
                 };
                 let label = truncate(&label, cfg.media.max_chars);
                 let mut cmd: Option<media::Cmd> = None;
+                let mut arrow_right: Option<f32> = None;
                 pill(&mut right, pal.surface0, radius, |ui| {
                     // right_to_left parent: add in reverse visual order.
                     ui.spacing_mut().item_spacing.x = 8.0;
+
+                    // Output arrow, the rightmost item.
+                    let (arc, aresp) =
+                        ui.allocate_exact_size(egui::vec2(14.0, 18.0), egui::Sense::click());
+                    let acol = if aresp.hovered() {
+                        pal.pink
+                    } else {
+                        pal.subtext
+                    };
+                    let c = arc.center();
+                    ui.painter().add(egui::Shape::convex_polygon(
+                        vec![
+                            egui::pos2(c.x - 4.0, c.y - 2.0),
+                            egui::pos2(c.x + 4.0, c.y - 2.0),
+                            egui::pos2(c.x, c.y + 3.0),
+                        ],
+                        acol,
+                        egui::Stroke::NONE,
+                    ));
+                    if aresp
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text("choose audio output")
+                        .clicked()
+                    {
+                        arrow_right = Some(arc.right());
+                    }
+
                     let btn = |ui: &mut egui::Ui, kind: u8, playing: bool| -> bool {
-                        let (rc, resp) = ui.allocate_exact_size(egui::vec2(16.0, 18.0), egui::Sense::click());
+                        let (rc, resp) =
+                            ui.allocate_exact_size(egui::vec2(16.0, 18.0), egui::Sense::click());
                         let col = if resp.hovered() { pal.pink } else { pal.accent };
                         let c = rc.center();
                         let p = ui.painter();
@@ -456,22 +721,63 @@ impl eframe::App for Moo {
                         };
                         match kind {
                             0 => {
-                                p.add(egui::Shape::convex_polygon(tri(1.0, -1.0), col, egui::Stroke::NONE));
-                                p.rect_filled(egui::Rect::from_center_size(egui::pos2(c.x - 5.0, c.y), egui::vec2(2.0, 10.0)), 0.0, col);
+                                p.add(egui::Shape::convex_polygon(
+                                    tri(1.0, -1.0),
+                                    col,
+                                    egui::Stroke::NONE,
+                                ));
+                                p.rect_filled(
+                                    egui::Rect::from_center_size(
+                                        egui::pos2(c.x - 5.0, c.y),
+                                        egui::vec2(2.0, 10.0),
+                                    ),
+                                    0.0,
+                                    col,
+                                );
                             }
                             1 if playing => {
-                                p.rect_filled(egui::Rect::from_center_size(egui::pos2(c.x - 3.0, c.y), egui::vec2(3.0, 11.0)), 0.0, col);
-                                p.rect_filled(egui::Rect::from_center_size(egui::pos2(c.x + 3.0, c.y), egui::vec2(3.0, 11.0)), 0.0, col);
+                                p.rect_filled(
+                                    egui::Rect::from_center_size(
+                                        egui::pos2(c.x - 3.0, c.y),
+                                        egui::vec2(3.0, 11.0),
+                                    ),
+                                    0.0,
+                                    col,
+                                );
+                                p.rect_filled(
+                                    egui::Rect::from_center_size(
+                                        egui::pos2(c.x + 3.0, c.y),
+                                        egui::vec2(3.0, 11.0),
+                                    ),
+                                    0.0,
+                                    col,
+                                );
                             }
                             1 => {
-                                p.add(egui::Shape::convex_polygon(tri(0.0, 1.0), col, egui::Stroke::NONE));
+                                p.add(egui::Shape::convex_polygon(
+                                    tri(0.0, 1.0),
+                                    col,
+                                    egui::Stroke::NONE,
+                                ));
                             }
                             _ => {
-                                p.add(egui::Shape::convex_polygon(tri(-1.0, 1.0), col, egui::Stroke::NONE));
-                                p.rect_filled(egui::Rect::from_center_size(egui::pos2(c.x + 5.0, c.y), egui::vec2(2.0, 10.0)), 0.0, col);
+                                p.add(egui::Shape::convex_polygon(
+                                    tri(-1.0, 1.0),
+                                    col,
+                                    egui::Stroke::NONE,
+                                ));
+                                p.rect_filled(
+                                    egui::Rect::from_center_size(
+                                        egui::pos2(c.x + 5.0, c.y),
+                                        egui::vec2(2.0, 10.0),
+                                    ),
+                                    0.0,
+                                    col,
+                                );
                             }
                         }
-                        resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+                        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked()
                     };
                     if btn(ui, 2, now.playing) {
                         cmd = Some(media::Cmd::Next);
@@ -483,58 +789,280 @@ impl eframe::App for Moo {
                         cmd = Some(media::Cmd::Prev);
                     }
                     let col = if now.playing { pal.text } else { pal.subtext };
-                    ui.label(RichText::new(label).color(col)).on_hover_text(format!("{} - {}", now.artist, now.title));
+                    ui.label(RichText::new(label).color(col))
+                        .on_hover_text(format!("{} - {}", now.artist, now.title));
                 });
                 if let Some(c) = cmd {
                     self.media.send(c);
                 }
+                if let Some(x) = arrow_right {
+                    self.open_picker(to_px(x), popup_y, mon);
+                }
+            }
+
+        // Desktops: "1 2 +" just left of the clock. Click a number to switch, + adds one.
+        if cfg.workspaces.enabled {
+            let ws_rect = egui::Rect::from_min_max(
+                egui::pos2(center_left - ws_w, inner.min.y),
+                egui::pos2(center_left, inner.max.y),
+            );
+            let mut ws = ui.new_child(
+                UiBuilder::new()
+                    .max_rect(ws_rect)
+                    .layout(Layout::left_to_right(Align::Center)),
+            );
+            ws.spacing_mut().item_spacing.x = ws_gap;
+            let d = self.desks;
+            for i in 0..d.count {
+                let (rc, resp) =
+                    ws.allocate_exact_size(egui::vec2(ws_slot, 22.0), egui::Sense::click());
+                let current = i == d.current;
+                let fill = if current {
+                    pal.accent
+                } else if resp.hovered() {
+                    pal.surface1
+                } else {
+                    pal.surface0
+                };
+                ws.painter().rect_filled(rc, radius, fill);
+                ws.painter().text(
+                    rc.center(),
+                    egui::Align2::CENTER_CENTER,
+                    (i + 1).to_string(),
+                    egui::FontId::monospace(cfg.bar.font_size),
+                    if current { pal.base } else { pal.subtext },
+                );
+                let resp = resp
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(format!("desktop {}", i + 1));
+                if resp.clicked() && !current {
+                    let from = d.current;
+                    std::thread::spawn(move || workspaces::switch(from, i));
+                    self.sampler.poke();
+                }
+                if resp.secondary_clicked() && d.count > 1 {
+                    // Closing acts on the desktop being shown, so the action switches there first.
+                    self.pending_close = Some((d.current, i));
+                    self.ctx_menu.open_at(
+                        to_px(rc.left()),
+                        popup_y,
+                        mon,
+                        vec![("Close desktop", popup::Action::CloseDesktop)],
+                    );
+                }
+            }
+            let (rc, resp) =
+                ws.allocate_exact_size(egui::vec2(ws_slot, 22.0), egui::Sense::click());
+            let fill = if resp.hovered() {
+                pal.surface1
+            } else {
+                pal.surface0
+            };
+            ws.painter().rect_filled(rc, radius, fill);
+            ws.painter().text(
+                rc.center(),
+                egui::Align2::CENTER_CENTER,
+                "+",
+                egui::FontId::monospace(cfg.bar.font_size),
+                pal.green,
+            );
+            if resp
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text("new desktop")
+                .clicked()
+            {
+                std::thread::spawn(workspaces::add);
+                self.sampler.poke();
             }
         }
 
         // Center: date + time pill.
         if cfg.clock.enabled {
             let now = chrono::Local::now();
-            let center_rect = egui::Rect::from_center_size(rect.center(), egui::vec2(260.0, inner.height()));
+            let center_rect =
+                egui::Rect::from_center_size(rect.center(), egui::vec2(260.0, inner.height()));
             let mut center = ui.new_child(
-                UiBuilder::new().max_rect(center_rect).layout(Layout::left_to_right(Align::Center).with_main_justify(true)),
+                UiBuilder::new()
+                    .max_rect(center_rect)
+                    .layout(Layout::left_to_right(Align::Center).with_main_justify(true)),
             );
-            pill(&mut center, pal.surface0, radius, |ui| {
+            let clock = pill(&mut center, pal.surface0, radius, |ui| {
                 if !cfg.clock.date_format.is_empty() {
-                    ui.label(RichText::new(config::fmt_time(&now, &cfg.clock.date_format)).color(pal.subtext));
+                    ui.label(
+                        RichText::new(config::fmt_time(&now, &cfg.clock.date_format))
+                            .color(pal.subtext),
+                    );
                 }
-                ui.label(RichText::new(config::fmt_time(&now, &cfg.clock.time_format)).color(pal.pink).strong());
+                ui.label(
+                    RichText::new(config::fmt_time(&now, &cfg.clock.time_format))
+                        .color(pal.pink)
+                        .strong(),
+                );
+            });
+            if std::env::var_os("COWBAR_DEBUG").is_some() {
+                let line = format!(
+                    "ppp={ppp} ui_rect={:?} clock_pill={:?}",
+                    ui.max_rect().size(),
+                    clock.response.rect.size()
+                );
+                if self.dbg_bar.get(&idx) != Some(&line) {
+                    eprintln!("cowbar: bar {idx} steady: {line}");
+                    self.dbg_bar.insert(idx, line);
+                }
+            }
+        }
+    }
+}
+
+fn pill<R>(
+    ui: &mut egui::Ui,
+    fill: Color32,
+    radius: u8,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> egui::InnerResponse<R> {
+    egui::Frame::new()
+        .fill(fill)
+        .corner_radius(radius)
+        .inner_margin(egui::Margin::symmetric(9, 3))
+        .show(ui, add)
+}
+
+fn truncate(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        s.to_string()
+    } else {
+        let head: String = s.chars().take(max.saturating_sub(1)).collect();
+        format!("{head}…")
+    }
+}
+
+impl eframe::App for Cowbar {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        health::beat();
+        self.adopt_snapshot(&ctx);
+        if let Some(e) = self.audio_errors.lock().ok().and_then(|mut g| g.take()) {
+            self.cfg_error = Some(e);
+        }
+        self.guard.ensure_position();
+        self.refresh_monitors();
+        self.hover = None;
+        if hotkey::take() {
+            if std::env::var_os("COWBAR_DEBUG").is_some() {
+                eprintln!("cowbar: toggling menu (open was {})", self.menu.open);
+            }
+            // Open on the monitor the mouse is on.
+            self.menu.mon = self.mons[appbar::monitor_index_at_cursor(&self.mons)];
+            self.menu.toggle();
+        }
+        if let Some(n) = hotkey::take_app_cmd() {
+            // Win+N focuses the Nth icon as drawn on the bar. Pressing it on the focused app
+            // does nothing (it never minimizes), so a double-tap can't hide what you're using.
+            if let Some(t) = self.tasks.get(n as usize - 1)
+                && !t.focused {
+                    tasks::focus(t.hwnd);
+                    self.sampler.poke();
+                }
+        }
+        if let Some(cmd) = hotkey::take_desktop_cmd() {
+            // The sampler refreshes every 250 ms, so this count is at most that old.
+            let d = self.desks;
+            if cmd == hotkey::CMD_NEW_DESKTOP {
+                std::thread::spawn(workspaces::add);
+            } else if (cmd as usize) <= d.count && (cmd as usize - 1) != d.current {
+                let (from, to) = (d.current, cmd as usize - 1);
+                std::thread::spawn(move || workspaces::switch(from, to));
+            }
+            self.sampler.poke();
+        }
+        self.check_config(&ctx);
+        ctx.request_repaint_after(Duration::from_millis(500));
+
+        let pal = self.loaded.pal;
+        let cfg = self.loaded.cfg.clone();
+
+        // The primary monitor's bar is this window; every other monitor gets its own window.
+        self.draw_bar(ui, 0, pal, &cfg);
+        let bars = if cfg.bar.all_monitors {
+            self.mons.len()
+        } else {
+            1
+        };
+        self.guards.truncate(bars.saturating_sub(1));
+        for idx in 1..bars {
+            let title = format!("cowbar-bar-{idx}");
+            self.dock_secondary(idx, &title);
+            let mon = self.mons[idx];
+            let s = mon.scale;
+            let bar_h = self.bar_h_px(mon);
+            // Sized and positioned in this monitor's own scale (points = pixels / scale), then
+            // pinned to exact pixels by `dock_secondary`.
+            let builder = ViewportBuilder::default()
+                .with_title(title.clone())
+                .with_decorations(false)
+                .with_resizable(false)
+                .with_minimize_button(false)
+                .with_maximize_button(false)
+                .with_taskbar(false)
+                .with_always_on_top()
+                .with_active(false)
+                .with_position(egui::pos2(mon.left as f32 / s, mon.top as f32 / s))
+                .with_inner_size([mon.width() as f32 / s, bar_h as f32 / s]);
+            ctx.show_viewport_immediate(ViewportId::from_hash_of(title), builder, |ui, _| {
+                self.draw_bar(ui, idx, pal, &cfg);
             });
         }
 
-        let picked = self.menu.show(&ctx, self.docked_height, &pal, &cfg.theme);
-        if let Some(name) = picked {
-            if let Err(e) = config::set_theme(name) {
+        // Popups. The monitor they belong to is wherever the interaction came from.
+        let ppp = ctx.pixels_per_point();
+        let primary_h = self.bar_h_px(self.mons[0]);
+        let menu_h = self.bar_h_px(self.menu.mon);
+        let picked = self.menu.show(&ctx, menu_h, &pal, &cfg.theme);
+        if let Some(name) = picked
+            && let Err(e) = config::set_theme(name) {
                 self.cfg_error = Some(e);
             }
-        }
-        self.welcome.show(&ctx, self.docked_height, &pal);
+        if let Some(yes) = self.welcome.show(&ctx, primary_h, &pal)
+            && let Err(e) = startup::set(yes) {
+                self.cfg_error = Some(e);
+            }
 
         // Hover preview: only exists while the pointer is over a task icon.
-        if std::env::var_os("MOO_DEBUG").is_some() {
+        if std::env::var_os("COWBAR_DEBUG").is_some() {
             let pos = ctx.input(|i| i.pointer.hover_pos());
-            let h = hovered.as_ref().map(|(t, _)| t.title.clone());
+            let h = self.hover.as_ref().map(|(t, _, _)| t.title.clone());
             if (pos, &h) != (self.dbg_pos, &self.dbg_hover) {
-                eprintln!("moo: pointer={pos:?} hovered_task={h:?} ppp={}", ctx.pixels_per_point());
+                eprintln!("cowbar: pointer={pos:?} hovered_task={h:?} ppp={ppp}");
                 self.dbg_pos = pos;
                 self.dbg_hover = h;
             }
         }
-        let screen_w = ctx.input(|i| i.viewport().monitor_size).map(|s| s.x).unwrap_or(1700.0);
-        self.preview.update(
-            &ctx,
-            hovered.as_ref().map(|(t, x)| (t, *x)),
-            self.docked_height,
-            &pal,
-            screen_w,
-        );
+        let hover = self.hover.take();
+        let hovered = hover.as_ref().map(|(t, x, i)| {
+            let m = self.mons[(*i).min(self.mons.len() - 1)];
+            (t, *x, m, m.top + self.bar_h_px(m) + (4.0 * m.scale) as i32)
+        });
+        self.preview.update(&ctx, hovered, &pal);
+
+        // Audio output picker.
+        if let Some(id) = self.picker.show(&ctx, &pal) {
+            // Changing the default device can block on a misbehaving driver: never on the UI thread.
+            let errors = self.audio_errors.clone();
+            std::thread::Builder::new()
+                .name("cowbar-audio-set".into())
+                .spawn(move || {
+                    if let Err(e) = audio::set_default(&id)
+                        && let Ok(mut g) = errors.lock() {
+                            *g = Some(e);
+                        }
+                })
+                .ok();
+            // Re-read the volume soon, since the default device just changed.
+            self.sampler.poke();
+        }
 
         // Right-click menus.
-        if let Some(action) = self.ctx_menu.show(&ctx, &pal, screen_w) {
+        if let Some(action) = self.ctx_menu.show(&ctx, &pal) {
             match action {
                 popup::Action::Focus(-1) => {
                     if let Some(p) = exe_path() {
@@ -544,13 +1072,22 @@ impl eframe::App for Moo {
                 popup::Action::Focus(h) => tasks::focus(h),
                 popup::Action::EndProcess(h) => {
                     tasks::end_process(h);
-                    self.tasks_at = Instant::now() - Duration::from_secs(1);
+                    self.sampler.poke();
                 }
                 popup::Action::CloseWindow(h) => {
                     tasks::close(h);
-                    self.tasks_at = Instant::now() - Duration::from_secs(1);
+                    self.sampler.poke();
                 }
                 popup::Action::TaskManager => open_task_manager(),
+                popup::Action::CloseDesktop => {
+                    if let Some((from, target)) = self.pending_close.take() {
+                        std::thread::spawn(move || {
+                            workspaces::switch(from, target);
+                            workspaces::close_current();
+                        });
+                        self.sampler.poke();
+                    }
+                }
                 popup::Action::EditConfig => open_config(),
                 popup::Action::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             }
@@ -559,7 +1096,7 @@ impl eframe::App for Moo {
 }
 
 fn main() -> eframe::Result<()> {
-    // `moo --watchdog <pid> <state>`: restore the taskbar after the bar dies.
+    // `cowbar --watchdog <pid> <state>`: restore the taskbar after the bar dies.
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(String::as_str) == Some("--watchdog") {
         if let (Some(pid), Some(state)) = (
@@ -582,12 +1119,19 @@ fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_decorations(false)
+            .with_resizable(false)
+            .with_minimize_button(false)
+            .with_maximize_button(false)
             .with_taskbar(false)
             .with_always_on_top()
             .with_inner_size([800.0, 36.0]),
         ..Default::default()
     };
-    let result = eframe::run_native("moo", options, Box::new(|cc| Ok(Box::new(Moo::new(cc)))));
+    let result = eframe::run_native(
+        "cowbar",
+        options,
+        Box::new(|cc| Ok(Box::new(Cowbar::new(cc)))),
+    );
     appbar::restore_taskbar();
     result
 }

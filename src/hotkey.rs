@@ -1,32 +1,234 @@
-//! Global Win+Space hotkey (and optionally swallowing the lone Win-key tap that opens Start).
-//! Runs a low-level keyboard hook on its own thread with its own message loop, so a busy UI
-//! thread can never stall the user's typing.
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::OnceLock;
+//! Global hotkeys, via a low-level keyboard hook on its own thread.
+//!   Win+Space        opens the cowbar menu
+//!   Win+1 .. Win+9   focus the Nth app icon on the bar (cowbar's order, not Windows')
+//!   Win+Ctrl+1..9    go to desktop N
+//!   Win+Ctrl+T       new desktop
+//! It can also stop a lone Win tap from opening the Windows Start menu.
+//!
+//! Two rules keep this from misbehaving:
+//!  * "Is Win held?" is read from the OS on every key press, never remembered. A remembered flag
+//!    goes stale whenever a Win release is missed (Win+L, an elevated window in focus, ...), and
+//!    then a lone Space would open the menu.
+//!  * The hook callback never injects keys itself. It only decides, and hands any key injection to
+//!    a worker thread, so the callback returns at once and Windows never times the hook out.
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::mpsc::{Sender, channel};
+use std::sync::{Mutex, OnceLock};
 
 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
-use windows::Win32::UI::Input::KeyboardAndMouse::{keybd_event, KEYEVENTF_KEYUP, VK_LWIN, VK_RWIN, VK_SPACE};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT,
+    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_CONTROL, VK_LWIN, VK_MENU,
+    VK_RWIN, VK_SHIFT,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, GetMessageW, SetWindowsHookExW, KBDLLHOOKSTRUCT, MSG, WH_KEYBOARD_LL, WM_KEYDOWN,
-    WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    CallNextHookEx, GetMessageW, KBDLLHOOKSTRUCT, MSG, SetWindowsHookExW, WH_KEYBOARD_LL,
+    WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
 
 /// Marks key events we injected ourselves so the hook ignores them.
-const MAGIC: usize = 0x00C0_FFEE;
+pub const MAGIC: usize = 0x00C0_FFEE;
 /// Unassigned virtual key pressed between Win-down and Win-up to stop Start from opening.
-const MASK_VK: u8 = 0xE8;
+const MASK_VK: u16 = 0xE8;
+
+/// Command number for "new desktop"; 1..=9 are the digit keys.
+pub const CMD_NEW_DESKTOP: u8 = 10;
+
+const VK_SPACE_: u32 = 0x20;
+const VK_T_: u32 = 0x54;
+
+// ---------------------------------------------------------------------------------------------
+// Pure decision logic (unit tested below). No Windows calls in here.
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Clone, Copy)]
+struct Cfg {
+    win_space: bool,
+    block_start: bool,
+    app_keys: bool,
+    desktop_keys: bool,
+}
+
+/// Only bookkeeping for keys whose key-down we swallowed (so the matching key-up is swallowed too).
+#[derive(Default)]
+struct State {
+    swallowed_space: bool,
+    /// A key was swallowed while Win was down, so Windows never saw "another key" and would
+    /// treat the Win release as a lone tap.
+    swallowed_any: bool,
+    app_bits: u16,
+    desk_bits: u16,
+}
+
+#[derive(Clone, Copy)]
+struct Ev {
+    vk: u32,
+    down: bool,
+    win_held: bool,
+    ctrl: bool,
+    shift_or_alt: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Verdict {
+    Pass,
+    Swallow,
+    /// Inject a mask key press (so Start doesn't open), then let the real Win release through.
+    MaskThenPass,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Cmd {
+    Menu,
+    App(u8),
+    Desktop(u8),
+}
+
+struct Decision {
+    verdict: Verdict,
+    cmd: Option<Cmd>,
+}
+
+fn digit(vk: u32) -> Option<u8> {
+    if (0x31..=0x39).contains(&vk) {
+        Some((vk - 0x30) as u8)
+    } else {
+        None
+    }
+}
+
+fn decide(st: &mut State, cfg: Cfg, ev: Ev) -> Decision {
+    let pass = Decision {
+        verdict: Verdict::Pass,
+        cmd: None,
+    };
+    let swallow = Decision {
+        verdict: Verdict::Swallow,
+        cmd: None,
+    };
+
+    if ev.vk == 0x5B || ev.vk == 0x5C {
+        if ev.down {
+            return pass;
+        }
+        let need_mask = st.swallowed_any || cfg.block_start;
+        *st = State::default();
+        let verdict = if need_mask {
+            Verdict::MaskThenPass
+        } else {
+            Verdict::Pass
+        };
+        return Decision { verdict, cmd: None };
+    }
+
+    let n = if ev.vk == VK_T_ {
+        Some(CMD_NEW_DESKTOP)
+    } else {
+        digit(ev.vk)
+    };
+
+    if !ev.down {
+        if ev.vk == VK_SPACE_ && st.swallowed_space {
+            st.swallowed_space = false;
+            return swallow;
+        }
+        if let Some(n) = n {
+            let bit = 1u16 << n;
+            if st.app_bits & bit != 0 {
+                st.app_bits &= !bit;
+                return swallow;
+            }
+            if st.desk_bits & bit != 0 {
+                st.desk_bits &= !bit;
+                return swallow;
+            }
+        }
+        return pass;
+    }
+
+    if !ev.win_held {
+        // Win is not down, so anything remembered about a swallowed key is stale.
+        *st = State::default();
+        return pass;
+    }
+
+    if ev.vk == VK_SPACE_ {
+        if !cfg.win_space || ev.ctrl || ev.shift_or_alt {
+            return pass;
+        }
+        if st.swallowed_space {
+            return swallow; // auto-repeat while held
+        }
+        st.swallowed_space = true;
+        st.swallowed_any = true;
+        return Decision {
+            verdict: Verdict::Swallow,
+            cmd: Some(Cmd::Menu),
+        };
+    }
+
+    let Some(n) = n else { return pass };
+    if ev.shift_or_alt {
+        return pass;
+    }
+    let bit = 1u16 << n;
+    if ev.ctrl {
+        if !cfg.desktop_keys {
+            return pass;
+        }
+        if st.desk_bits & bit != 0 {
+            return swallow;
+        }
+        st.desk_bits |= bit;
+        st.swallowed_any = true;
+        return Decision {
+            verdict: Verdict::Swallow,
+            cmd: Some(Cmd::Desktop(n)),
+        };
+    }
+    // Plain Win+digit focuses an app; plain Win+T is left to Windows.
+    if n == CMD_NEW_DESKTOP || !cfg.app_keys {
+        return pass;
+    }
+    if st.app_bits & bit != 0 {
+        return swallow;
+    }
+    st.app_bits |= bit;
+    st.swallowed_any = true;
+    Decision {
+        verdict: Verdict::Swallow,
+        cmd: Some(Cmd::App(n)),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Windows glue.
+// ---------------------------------------------------------------------------------------------
 
 static WIN_SPACE: AtomicBool = AtomicBool::new(true);
 static BLOCK_START: AtomicBool = AtomicBool::new(false);
-static REQUEST: AtomicBool = AtomicBool::new(false);
-static WIN_DOWN: AtomicBool = AtomicBool::new(false);
-static COMBO: AtomicBool = AtomicBool::new(false);
-static SWALLOWED_SPACE: AtomicBool = AtomicBool::new(false);
-static CTX: OnceLock<eframe::egui::Context> = OnceLock::new();
+static APP_KEYS: AtomicBool = AtomicBool::new(true);
+static DESKTOP_KEYS: AtomicBool = AtomicBool::new(true);
+static DEBUG: AtomicBool = AtomicBool::new(false);
 
-pub fn configure(win_space: bool, block_start: bool) {
+static REQUEST: AtomicBool = AtomicBool::new(false);
+static APP_CMD: AtomicU8 = AtomicU8::new(0);
+static DESK_CMD: AtomicU8 = AtomicU8::new(0);
+
+static STATE: Mutex<State> = Mutex::new(State {
+    swallowed_space: false,
+    swallowed_any: false,
+    app_bits: 0,
+    desk_bits: 0,
+});
+static CTX: OnceLock<eframe::egui::Context> = OnceLock::new();
+static INJECT: OnceLock<Sender<u16>> = OnceLock::new();
+
+pub fn configure(win_space: bool, block_start: bool, app_keys: bool, desktop_keys: bool) {
     WIN_SPACE.store(win_space, Ordering::SeqCst);
     BLOCK_START.store(block_start, Ordering::SeqCst);
+    APP_KEYS.store(app_keys, Ordering::SeqCst);
+    DESKTOP_KEYS.store(desktop_keys, Ordering::SeqCst);
 }
 
 /// True once per Win+Space press.
@@ -34,64 +236,352 @@ pub fn take() -> bool {
     REQUEST.swap(false, Ordering::SeqCst)
 }
 
+/// The latest Win+N press (N = 1..=9), once.
+pub fn take_app_cmd() -> Option<u8> {
+    match APP_CMD.swap(0, Ordering::SeqCst) {
+        0 => None,
+        c => Some(c),
+    }
+}
+
+/// The latest Win+Ctrl+T (`CMD_NEW_DESKTOP`) or Win+Ctrl+N (`N`) press, once.
+pub fn take_desktop_cmd() -> Option<u8> {
+    match DESK_CMD.swap(0, Ordering::SeqCst) {
+        0 => None,
+        c => Some(c),
+    }
+}
+
+fn held(vk: u16) -> bool {
+    unsafe { GetAsyncKeyState(vk as i32) as u16 & 0x8000 != 0 }
+}
+
+fn debug(msg: &str) {
+    if DEBUG.load(Ordering::Relaxed) {
+        eprintln!("cowbar: {msg}");
+    }
+}
+
+fn wake_ui() {
+    if let Some(c) = CTX.get() {
+        c.request_repaint();
+    }
+}
+
+fn key_input(vk: u16, up: bool, extended: bool) -> INPUT {
+    let mut flags = KEYBD_EVENT_FLAGS(0);
+    if up {
+        flags |= KEYEVENTF_KEYUP;
+    }
+    if extended {
+        flags |= KEYEVENTF_EXTENDEDKEY;
+    }
+    INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VIRTUAL_KEY(vk),
+                wScan: 0,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: MAGIC,
+            },
+        },
+    }
+}
+
+/// One SendInput call, so the three events reach Windows contiguously and in this order.
+fn send_masked_win_up(win_vk: u16) {
+    let inputs = [
+        key_input(MASK_VK, false, false),
+        key_input(MASK_VK, true, false),
+        key_input(win_vk, true, true),
+    ];
+    unsafe {
+        SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
+    }
+}
+
+/// Hand a masked Win release to the worker. False if the worker is gone, in which case the
+/// caller must let the real key through, or Win would stay stuck down.
+fn queue_masked_win_up(win_vk: u16) -> bool {
+    INJECT.get().is_some_and(|tx| tx.send(win_vk).is_ok())
+}
+
 pub fn start(ctx: eframe::egui::Context) {
     if CTX.set(ctx).is_err() {
         return;
     }
+    DEBUG.store(
+        std::env::var_os("COWBAR_DEBUG").is_some(),
+        Ordering::Relaxed,
+    );
+
+    let (tx, rx) = channel::<u16>();
+    let _ = INJECT.set(tx);
+    std::thread::spawn(move || {
+        for win_vk in rx {
+            send_masked_win_up(win_vk);
+        }
+    });
+
     std::thread::spawn(|| unsafe {
         let hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(proc), None, 0);
         if hook.is_err() {
-            eprintln!("moo: could not install keyboard hook");
+            eprintln!("cowbar: could not install keyboard hook");
             return;
         }
+        debug("keyboard hook installed");
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {}
     });
+}
+
+fn dispatch(c: Cmd) {
+    match c {
+        Cmd::Menu => REQUEST.store(true, Ordering::SeqCst),
+        Cmd::App(n) => APP_CMD.store(n, Ordering::SeqCst),
+        Cmd::Desktop(n) => DESK_CMD.store(n, Ordering::SeqCst),
+    }
+    debug(&format!("hotkey {c:?}"));
+    wake_ui();
 }
 
 unsafe extern "system" fn proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if code == 0 {
         let k = unsafe { &*(lp.0 as *const KBDLLHOOKSTRUCT) };
         if k.dwExtraInfo != MAGIC {
-            let down = wp.0 as u32 == WM_KEYDOWN || wp.0 as u32 == WM_SYSKEYDOWN;
-            let up = wp.0 as u32 == WM_KEYUP || wp.0 as u32 == WM_SYSKEYUP;
-            let vk = k.vkCode;
-            let is_win = vk == VK_LWIN.0 as u32 || vk == VK_RWIN.0 as u32;
-            if is_win {
-                if down {
-                    if !WIN_DOWN.swap(true, Ordering::SeqCst) {
-                        COMBO.store(false, Ordering::SeqCst);
-                    }
-                } else if up {
-                    WIN_DOWN.store(false, Ordering::SeqCst);
-                    if !COMBO.load(Ordering::SeqCst) && BLOCK_START.load(Ordering::SeqCst) {
-                        // A lone Win tap: press a dummy key so Windows doesn't open Start.
-                        unsafe {
-                            keybd_event(MASK_VK, 0, Default::default(), MAGIC);
-                            keybd_event(MASK_VK, 0, KEYEVENTF_KEYUP, MAGIC);
+            let m = wp.0 as u32;
+            let down = m == WM_KEYDOWN || m == WM_SYSKEYDOWN;
+            let up = m == WM_KEYUP || m == WM_SYSKEYUP;
+            if down || up {
+                let cfg = Cfg {
+                    win_space: WIN_SPACE.load(Ordering::Relaxed),
+                    block_start: BLOCK_START.load(Ordering::Relaxed),
+                    app_keys: APP_KEYS.load(Ordering::Relaxed),
+                    desktop_keys: DESKTOP_KEYS.load(Ordering::Relaxed),
+                };
+                let ev = Ev {
+                    vk: k.vkCode,
+                    down,
+                    win_held: held(VK_LWIN.0) || held(VK_RWIN.0),
+                    ctrl: held(VK_CONTROL.0),
+                    shift_or_alt: held(VK_SHIFT.0) || held(VK_MENU.0),
+                };
+                let d = {
+                    let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
+                    decide(&mut st, cfg, ev)
+                };
+                if DEBUG.load(Ordering::Relaxed) && matches!(ev.vk, 0x5B | 0x5C | 0x20) {
+                    debug(&format!(
+                        "key vk={:#x} down={} win_held={} -> {:?}",
+                        ev.vk, ev.down, ev.win_held, d.verdict
+                    ));
+                }
+                if let Some(c) = d.cmd {
+                    dispatch(c);
+                }
+                match d.verdict {
+                    Verdict::Pass => {}
+                    Verdict::Swallow => return LRESULT(1),
+                    Verdict::MaskThenPass => {
+                        if queue_masked_win_up(k.vkCode as u16) {
+                            debug("masked a Win release");
+                            return LRESULT(1);
                         }
                     }
                 }
-            } else if WIN_DOWN.load(Ordering::SeqCst) && down {
-                COMBO.store(true, Ordering::SeqCst);
-                if vk == VK_SPACE.0 as u32 && WIN_SPACE.load(Ordering::SeqCst) {
-                    SWALLOWED_SPACE.store(true, Ordering::SeqCst);
-                    REQUEST.store(true, Ordering::SeqCst);
-                    // Windows never saw the Space, so it would treat the Win release as a
-                    // lone tap and open Start. Press a dummy key while Win is still down.
-                    unsafe {
-                        keybd_event(MASK_VK, 0, Default::default(), MAGIC);
-                        keybd_event(MASK_VK, 0, KEYEVENTF_KEYUP, MAGIC);
-                    }
-                    if let Some(c) = CTX.get() {
-                        c.request_repaint();
-                    }
-                    return LRESULT(1);
-                }
-            } else if up && vk == VK_SPACE.0 as u32 && SWALLOWED_SPACE.swap(false, Ordering::SeqCst) {
-                return LRESULT(1);
             }
         }
     }
     unsafe { CallNextHookEx(None, code, wp, lp) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LWIN: u32 = 0x5B;
+    const SPACE: u32 = 0x20;
+    const T: u32 = 0x54;
+    const E: u32 = 0x45;
+
+    fn cfg(block_start: bool) -> Cfg {
+        Cfg {
+            win_space: true,
+            block_start,
+            app_keys: true,
+            desktop_keys: true,
+        }
+    }
+
+    fn ev(vk: u32, down: bool, win_held: bool, ctrl: bool) -> Ev {
+        Ev {
+            vk,
+            down,
+            win_held,
+            ctrl,
+            shift_or_alt: false,
+        }
+    }
+
+    #[test]
+    fn lone_win_tap_is_masked_when_start_is_blocked() {
+        let mut st = State::default();
+        assert_eq!(
+            decide(&mut st, cfg(true), ev(LWIN, true, true, false)).verdict,
+            Verdict::Pass
+        );
+        assert_eq!(
+            decide(&mut st, cfg(true), ev(LWIN, false, false, false)).verdict,
+            Verdict::MaskThenPass
+        );
+    }
+
+    #[test]
+    fn lone_win_tap_is_untouched_when_start_is_not_blocked() {
+        let mut st = State::default();
+        decide(&mut st, cfg(false), ev(LWIN, true, true, false));
+        assert_eq!(
+            decide(&mut st, cfg(false), ev(LWIN, false, false, false)).verdict,
+            Verdict::Pass
+        );
+    }
+
+    #[test]
+    fn space_alone_never_opens_the_menu() {
+        let mut st = State::default();
+        let d = decide(&mut st, cfg(true), ev(SPACE, true, false, false));
+        assert_eq!(d.verdict, Verdict::Pass);
+        assert_eq!(d.cmd, None);
+    }
+
+    #[test]
+    fn space_alone_is_safe_even_after_a_missed_win_release() {
+        // Win+Space, but the Win release never reaches the hook (Win+L, elevated window, ...).
+        let mut st = State::default();
+        assert_eq!(
+            decide(&mut st, cfg(true), ev(SPACE, true, true, false)).cmd,
+            Some(Cmd::Menu)
+        );
+        decide(&mut st, cfg(true), ev(SPACE, false, true, false));
+        // Later: Win is not held any more, the user just types a space.
+        let d = decide(&mut st, cfg(true), ev(SPACE, true, false, false));
+        assert_eq!(d.verdict, Verdict::Pass);
+        assert_eq!(d.cmd, None);
+    }
+
+    #[test]
+    fn win_space_opens_the_menu_and_swallows_both_edges() {
+        let mut st = State::default();
+        decide(&mut st, cfg(false), ev(LWIN, true, true, false));
+        let down = decide(&mut st, cfg(false), ev(SPACE, true, true, false));
+        assert_eq!(
+            (down.verdict, down.cmd),
+            (Verdict::Swallow, Some(Cmd::Menu))
+        );
+        assert_eq!(
+            decide(&mut st, cfg(false), ev(SPACE, false, true, false)).verdict,
+            Verdict::Swallow
+        );
+        // Windows never saw a key between Win down and up, so the release must be masked
+        // even though block_start is off.
+        assert_eq!(
+            decide(&mut st, cfg(false), ev(LWIN, false, false, false)).verdict,
+            Verdict::MaskThenPass
+        );
+    }
+
+    #[test]
+    fn held_space_does_not_retrigger() {
+        let mut st = State::default();
+        assert_eq!(
+            decide(&mut st, cfg(true), ev(SPACE, true, true, false)).cmd,
+            Some(Cmd::Menu)
+        );
+        let repeat = decide(&mut st, cfg(true), ev(SPACE, true, true, false));
+        assert_eq!((repeat.verdict, repeat.cmd), (Verdict::Swallow, None));
+    }
+
+    #[test]
+    fn win_digit_focuses_an_app_and_ctrl_digit_changes_desktop() {
+        let mut st = State::default();
+        let app = decide(&mut st, cfg(true), ev(0x32, true, true, false));
+        assert_eq!(
+            (app.verdict, app.cmd),
+            (Verdict::Swallow, Some(Cmd::App(2)))
+        );
+        decide(&mut st, cfg(true), ev(0x32, false, true, false));
+        let desk = decide(&mut st, cfg(true), ev(0x32, true, true, true));
+        assert_eq!(
+            (desk.verdict, desk.cmd),
+            (Verdict::Swallow, Some(Cmd::Desktop(2)))
+        );
+    }
+
+    #[test]
+    fn win_ctrl_t_makes_a_desktop_but_plain_win_t_is_left_to_windows() {
+        let mut st = State::default();
+        let new = decide(&mut st, cfg(true), ev(T, true, true, true));
+        assert_eq!(new.cmd, Some(Cmd::Desktop(CMD_NEW_DESKTOP)));
+        decide(&mut st, cfg(true), ev(T, false, true, true));
+        let plain = decide(&mut st, cfg(true), ev(T, true, true, false));
+        assert_eq!((plain.verdict, plain.cmd), (Verdict::Pass, None));
+    }
+
+    #[test]
+    fn shift_or_alt_combinations_belong_to_windows() {
+        let mut st = State::default();
+        let e = Ev {
+            vk: 0x31,
+            down: true,
+            win_held: true,
+            ctrl: false,
+            shift_or_alt: true,
+        };
+        let d = decide(&mut st, cfg(true), e);
+        assert_eq!((d.verdict, d.cmd), (Verdict::Pass, None));
+    }
+
+    #[test]
+    fn other_win_shortcuts_pass_through_untouched() {
+        let mut st = State::default();
+        let d = decide(&mut st, cfg(true), ev(E, true, true, false));
+        assert_eq!((d.verdict, d.cmd), (Verdict::Pass, None));
+    }
+
+    #[test]
+    fn a_stale_swallowed_key_does_not_block_the_next_press() {
+        let mut st = State::default();
+        assert_eq!(
+            decide(&mut st, cfg(true), ev(0x32, true, true, false)).cmd,
+            Some(Cmd::App(2))
+        );
+        // Key-up and Win-up are both missed. Win comes back later and the key is pressed again.
+        decide(&mut st, cfg(true), ev(E, true, false, false)); // any key with Win up resets
+        assert_eq!(
+            decide(&mut st, cfg(true), ev(0x32, true, true, false)).cmd,
+            Some(Cmd::App(2))
+        );
+    }
+
+    #[test]
+    fn disabled_features_stay_out_of_the_way() {
+        let mut st = State::default();
+        let off = Cfg {
+            win_space: false,
+            block_start: false,
+            app_keys: false,
+            desktop_keys: false,
+        };
+        for e in [
+            ev(SPACE, true, true, false),
+            ev(0x32, true, true, false),
+            ev(0x32, true, true, true),
+            ev(T, true, true, true),
+        ] {
+            let d = decide(&mut st, off, e);
+            assert_eq!((d.verdict, d.cmd), (Verdict::Pass, None));
+        }
+    }
 }

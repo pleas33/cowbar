@@ -53,7 +53,14 @@ impl Scripts {
             let stop = Arc::new(AtomicBool::new(false));
             let (cfg, o2, s2, ctx2) = (c.clone(), out.clone(), stop.clone(), ctx.clone());
             std::thread::spawn(move || run_loop(cfg, o2, s2, ctx2));
-            self.workers.insert(name.clone(), Worker { cfg: c.clone(), out, stop });
+            self.workers.insert(
+                name.clone(),
+                Worker {
+                    cfg: c.clone(),
+                    out,
+                    stop,
+                },
+            );
         }
     }
 
@@ -91,19 +98,23 @@ pub fn fire(cmdline: &str) {
         .spawn();
 }
 
-fn run_loop(cfg: Custom, out: Arc<Mutex<Option<Output>>>, stop: Arc<AtomicBool>, ctx: eframe::egui::Context) {
+fn run_loop(
+    cfg: Custom,
+    out: Arc<Mutex<Option<Output>>>,
+    stop: Arc<AtomicBool>,
+    ctx: eframe::egui::Context,
+) {
     let every = config::parse_interval(&cfg.interval).unwrap_or(Duration::from_secs(30));
     while !stop.load(Ordering::SeqCst) {
         let res = run_once(&cfg.exec);
         if stop.load(Ordering::SeqCst) {
             break;
         }
-        if let Ok(mut g) = out.lock() {
-            if g.as_ref() != Some(&res) {
+        if let Ok(mut g) = out.lock()
+            && g.as_ref() != Some(&res) {
                 *g = Some(res);
                 ctx.request_repaint();
             }
-        }
         let t0 = Instant::now();
         while t0.elapsed() < every && !stop.load(Ordering::SeqCst) {
             std::thread::sleep(Duration::from_millis(100));
@@ -112,7 +123,12 @@ fn run_loop(cfg: Custom, out: Arc<Mutex<Option<Output>>>, stop: Arc<AtomicBool>,
 }
 
 fn failure(text: &str, tip: String) -> Output {
-    Output { text: text.into(), tooltip: tip, color: Some("red".into()), error: true }
+    Output {
+        text: text.into(),
+        tooltip: tip,
+        color: Some("red".into()),
+        error: true,
+    }
 }
 
 fn read_all<R: Read>(r: Option<R>) -> String {
@@ -175,13 +191,22 @@ fn parse(stdout: &str) -> Output {
         color: Option<String>,
     }
     let t = stdout.trim();
-    if t.starts_with('{') {
-        if let Ok(j) = serde_json::from_str::<J>(t) {
-            return Output { text: j.text.trim().to_string(), tooltip: j.tooltip, color: j.color, error: false };
+    if t.starts_with('{')
+        && let Ok(j) = serde_json::from_str::<J>(t) {
+            return Output {
+                text: j.text.trim().to_string(),
+                tooltip: j.tooltip,
+                color: j.color,
+                error: false,
+            };
         }
-    }
     let mut lines = t.lines();
     let text = lines.next().unwrap_or("").trim().to_string();
     let tooltip = lines.collect::<Vec<_>>().join("\n");
-    Output { text, tooltip, color: None, error: false }
+    Output {
+        text,
+        tooltip,
+        color: None,
+        error: false,
+    }
 }
