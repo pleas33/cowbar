@@ -50,6 +50,9 @@ cargo build --release
 
 Run `target\release\cowbar.exe`. On first run it asks whether to start with Windows.
 
+Or skip the build: download `cowbar.exe` from the
+[latest release](https://github.com/pleas33/cowbar/releases/latest).
+
 ## Configure
 
 The first run creates `%APPDATA%\cowbar\config.toml`, fully commented. Right-click the
