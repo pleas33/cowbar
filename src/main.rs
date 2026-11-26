@@ -688,7 +688,6 @@ impl Cowbar {
                 } else {
                     format!("{} - {}", now.artist, now.title)
                 };
-                let label = truncate(&label, cfg.media.max_chars);
                 let mut cmd: Option<media::Cmd> = None;
                 let mut arrow_right: Option<f32> = None;
                 pill(&mut right, pal.surface0, radius, |ui| {
@@ -804,8 +803,20 @@ impl Cowbar {
                         cmd = Some(media::Cmd::Prev);
                     }
                     let col = if now.playing { pal.text } else { pal.subtext };
-                    ui.label(RichText::new(label).color(col))
-                        .on_hover_text(format!("{} - {}", now.artist, now.title));
+                    let r = marquee(ui, &label, cfg.media.max_chars, col, cfg.bar.font_size);
+                    let multi = now.sources > 1;
+                    let tip = if multi {
+                        format!(
+                            "{} - {}\nplaying in {} apps: click to switch",
+                            now.artist, now.title, now.sources
+                        )
+                    } else {
+                        format!("{} - {}", now.artist, now.title)
+                    };
+                    let r = r.on_hover_text(tip);
+                    if multi && r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        cmd = Some(media::Cmd::Source);
+                    }
                 });
                 if let Some(c) = cmd {
                     self.media.send(c);
@@ -949,6 +960,41 @@ fn truncate(s: &str, max: usize) -> String {
         let head: String = s.chars().take(max.saturating_sub(1)).collect();
         format!("{head}…")
     }
+}
+
+/// A label `max_chars` wide. Short text sits still; longer text scrolls sideways (pausing at
+/// the start) and loops. Returns the click response.
+fn marquee(ui: &mut egui::Ui, text: &str, max_chars: usize, color: egui::Color32, size: f32) -> egui::Response {
+    let font = egui::FontId::monospace(size);
+    let cell = ui.fonts_mut(|f| f.glyph_width(&font, 'M'));
+    let width = cell * max_chars as f32;
+    let full = ui.fonts_mut(|f| {
+        f.layout_no_wrap(text.to_string(), font.clone(), color)
+    });
+    let (rect, resp) = ui.allocate_exact_size(
+        egui::vec2(width.min(full.size().x.max(cell)), 18.0),
+        egui::Sense::click(),
+    );
+    let painter = ui.painter().with_clip_rect(rect);
+    let overflow = full.size().x - rect.width();
+    let x = if overflow > 1.0 {
+        // 1.5s pause, then scroll at 30px/s to the end, pause, and jump back.
+        let t = ui.input(|i| i.time) as f32;
+        let gap = 24.0;
+        let cycle_len = full.size().x + gap;
+        let pause = 1.5;
+        let run = cycle_len / 30.0;
+        let p = t % (pause + run);
+        let off = if p < pause { 0.0 } else { (p - pause) * 30.0 };
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+        // Draw twice so the text wraps around seamlessly.
+        painter.galley(egui::pos2(rect.min.x + cycle_len - off, rect.center().y - full.size().y / 2.0), full.clone(), color);
+        rect.min.x - off
+    } else {
+        rect.min.x
+    };
+    painter.galley(egui::pos2(x, rect.center().y - full.size().y / 2.0), full, color);
+    resp
 }
 
 impl eframe::App for Cowbar {
