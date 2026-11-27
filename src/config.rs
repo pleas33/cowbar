@@ -58,6 +58,7 @@ enabled = true
 
 [ram]
 enabled = true
+style = "full"                 # full: RAM 15.0/34G, plain: 15.0/34G, percent: RAM 44%, bare: 44% (click the pill to cycle)
 
 [volume]
 enabled = true
@@ -112,7 +113,7 @@ pub struct Config {
     pub clock: Clock,
     pub media: Media,
     pub cpu: Toggle,
-    pub ram: Toggle,
+    pub ram: Ram,
     pub volume: Toggle,
     pub network: Toggle,
     pub battery: Toggle,
@@ -206,6 +207,26 @@ impl Default for Workspaces {
 
 #[derive(Deserialize, Clone)]
 #[serde(default, deny_unknown_fields)]
+pub struct Ram {
+    pub enabled: bool,
+    /// How the RAM pill reads: `full`, `plain`, `percent` or `bare` (see `RAM_STYLES`).
+    pub style: String,
+}
+
+impl Default for Ram {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            style: "full".into(),
+        }
+    }
+}
+
+/// The RAM pill's looks, in the order a click cycles through them.
+pub const RAM_STYLES: [&str; 4] = ["full", "plain", "percent", "bare"];
+
+#[derive(Deserialize, Clone)]
+#[serde(default, deny_unknown_fields)]
 pub struct Update {
     pub check: bool,
 }
@@ -250,7 +271,7 @@ impl Default for Config {
             clock: Clock::default(),
             media: Media::default(),
             cpu: Toggle { enabled: true },
-            ram: Toggle { enabled: true },
+            ram: Ram::default(),
             volume: Toggle { enabled: true },
             network: Toggle { enabled: true },
             battery: Toggle { enabled: true },
@@ -455,6 +476,50 @@ pub fn set_theme(name: &str) -> Result<(), String> {
     }
     if !done {
         out.insert(0, new_line);
+    }
+    let mut body = out.join("\n");
+    body.push('\n');
+    std::fs::write(&p, body).map_err(|e| format!("can't write config: {e}"))
+}
+
+/// Set `key = value` inside `[table]` in place (comments and everything else stay). `value` is
+/// written as given, so strings need their quotes. Adds the key, or the table, if missing.
+pub fn set_key(table: &str, key: &str, value: &str) -> Result<(), String> {
+    let p = path();
+    let text = std::fs::read_to_string(&p).map_err(|e| format!("can't read config: {e}"))?;
+    let new_line = format!("{key} = {value}");
+    let header = format!("[{table}]");
+    let mut out: Vec<String> = Vec::new();
+    let mut in_table = false;
+    let mut done = false;
+    for line in text.lines() {
+        let t = line.trim_start();
+        if t.starts_with('[') {
+            if in_table && !done {
+                // Leaving the table without seeing the key: add it at the table's end.
+                out.push(new_line.clone());
+                done = true;
+            }
+            in_table = t.split('#').next().unwrap_or("").trim() == header;
+        }
+        let is_key = in_table
+            && !done
+            && t.strip_prefix(key).is_some_and(|rest| rest.trim_start().starts_with('='));
+        if is_key {
+            // Keep a trailing comment on that line.
+            let comment = line.find(" #").map(|i| &line[i..]).unwrap_or("");
+            out.push(format!("{new_line}{comment}"));
+            done = true;
+        } else {
+            out.push(line.to_string());
+        }
+    }
+    if !done {
+        if !in_table {
+            out.push(String::new());
+            out.push(header);
+        }
+        out.push(new_line);
     }
     let mut body = out.join("\n");
     body.push('\n');

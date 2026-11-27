@@ -1,4 +1,11 @@
 //! Now-playing via Windows' system media transport controls (Spotify, browsers, etc).
+//!
+//! Each bar (one per monitor) shows its own player. By default the main monitor's bar follows
+//! Windows' current media session, and every other bar shows a *different* app that has media
+//! (say, music on the main screen and a YouTube stream on the second), falling back to the
+//! same one when only one app is playing. Clicking a bar's title switches that bar to the next
+//! app; its buttons control the app it shows.
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -22,7 +29,7 @@ pub struct Now {
 }
 
 pub enum Cmd {
-    /// Switch to the next app that is playing something.
+    /// Switch this bar to the next app that is playing something.
     Source,
     Toggle,
     Next,
@@ -30,65 +37,47 @@ pub enum Cmd {
 }
 
 pub struct Media {
-    state: Arc<Mutex<Option<Now>>>,
-    tx: Sender<Cmd>,
+    /// What each bar shows, by bar index (0 = the main monitor).
+    state: Arc<Mutex<Vec<Option<Now>>>>,
+    /// How many bars there are, kept up to date by the UI.
+    bars: Arc<AtomicUsize>,
+    tx: Sender<(usize, Cmd)>,
 }
 
 impl Media {
     pub fn start(ctx: eframe::egui::Context) -> Self {
-        let state = Arc::new(Mutex::new(None));
+        let state = Arc::new(Mutex::new(Vec::new()));
+        let bars = Arc::new(AtomicUsize::new(1));
         let (tx, rx) = channel();
-        let st = state.clone();
-        std::thread::spawn(move || worker(st, rx, ctx));
-        Self { state, tx }
+        let (st, b) = (state.clone(), bars.clone());
+        std::thread::spawn(move || worker(st, b, rx, ctx));
+        Self { state, bars, tx }
     }
 
-    pub fn now(&self) -> Option<Now> {
-        self.state.lock().ok().and_then(|g| g.clone())
+    /// Tell the worker how many bars (monitors) there are.
+    pub fn set_bars(&self, n: usize) {
+        if self.bars.swap(n.max(1), Ordering::Relaxed) != n.max(1) {
+            // Wake the worker so new bars get their player straight away.
+            let _ = self.tx.send((usize::MAX, Cmd::Source));
+        }
     }
 
-    pub fn send(&self, c: Cmd) {
-        let _ = self.tx.send(c);
+    /// What bar `bar` shows.
+    pub fn now(&self, bar: usize) -> Option<Now> {
+        self.state
+            .lock()
+            .ok()
+            .and_then(|g| g.get(bar).cloned().flatten())
+    }
+
+    /// A command for the player bar `bar` shows.
+    pub fn send(&self, bar: usize, c: Cmd) {
+        let _ = self.tx.send((bar, c));
     }
 }
 
 fn app_id(s: &Session) -> String {
     s.SourceAppUserModelId().map(|h| h.to_string()).unwrap_or_default()
-}
-
-/// The session the user picked (if it still exists), else Windows' current one. Also returns how
-/// many sessions currently have something to show.
-fn pick(selected: &Option<String>) -> (Option<Session>, usize) {
-    let Some(mgr) = Manager::RequestAsync().ok().and_then(|o| o.join().ok()) else {
-        return (None, 0);
-    };
-    let all: Vec<Session> = mgr
-        .GetSessions()
-        .map(|v| v.into_iter().collect())
-        .unwrap_or_default();
-    let count = all.iter().filter(|s| read(s).is_some()).count();
-    let chosen = selected
-        .as_ref()
-        .and_then(|id| all.iter().find(|s| &app_id(s) == id).cloned())
-        .or_else(|| mgr.GetCurrentSession().ok());
-    (chosen, count)
-}
-
-/// App id of the next session (after `current`) that has something to show.
-fn next_source(current: &str) -> Option<String> {
-    let mgr = Manager::RequestAsync().ok()?.join().ok()?;
-    let ids: Vec<String> = mgr
-        .GetSessions()
-        .ok()?
-        .into_iter()
-        .filter(|s| read(s).is_some())
-        .map(|s| app_id(&s))
-        .collect();
-    if ids.len() < 2 {
-        return None;
-    }
-    let pos = ids.iter().position(|i| i == current).unwrap_or(0);
-    Some(ids[(pos + 1) % ids.len()].clone())
 }
 
 fn read(s: &Session) -> Option<Now> {
@@ -112,67 +101,166 @@ fn read(s: &Session) -> Option<Now> {
     })
 }
 
-fn worker(state: Arc<Mutex<Option<Now>>>, rx: Receiver<Cmd>, ctx: eframe::egui::Context) {
+/// Every session with something to show, plus Windows' current session's app id.
+fn sessions() -> (Vec<(Session, Now)>, Option<String>) {
+    let Some(mgr) = Manager::RequestAsync().ok().and_then(|o| o.join().ok()) else {
+        return (Vec::new(), None);
+    };
+    let all: Vec<(Session, Now)> = mgr
+        .GetSessions()
+        .map(|v| v.into_iter().collect::<Vec<_>>())
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|s| read(&s).map(|n| (s, n)))
+        .collect();
+    let current = mgr.GetCurrentSession().ok().map(|s| app_id(&s));
+    (all, current)
+}
+
+/// Which session (index into `all`) each bar shows. `picked[b]` is the app a user chose for bar
+/// `b` by clicking its title, if it's still around.
+fn assign(apps: &[&str], current: Option<&str>, picked: &[Option<&str>], bars: usize) -> Vec<Option<usize>> {
+    let find = |id: &str| apps.iter().position(|a| *a == id);
+    let mut out: Vec<Option<usize>> = Vec::with_capacity(bars);
+    for b in 0..bars {
+        let chosen = picked.get(b).copied().flatten().and_then(find);
+        let pick = chosen.or_else(|| {
+            if b == 0 {
+                current.and_then(find).or((!apps.is_empty()).then_some(0))
+            } else {
+                // Something other than what the main bar shows, else the same.
+                let main = out.first().copied().flatten();
+                (0..apps.len()).find(|&i| Some(i) != main).or(main)
+            }
+        });
+        out.push(pick);
+    }
+    out
+}
+
+fn worker(
+    state: Arc<Mutex<Vec<Option<Now>>>>,
+    bars: Arc<AtomicUsize>,
+    rx: Receiver<(usize, Cmd)>,
+    ctx: eframe::egui::Context,
+) {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
     }
-    let mut selected: Option<String> = None;
+    let mut picked: Vec<Option<String>> = Vec::new();
     loop {
         // Wait up to 1s for a command, otherwise just refresh.
-        let cmd = rx.recv_timeout(Duration::from_millis(1000));
-        if let Ok(Cmd::Source) = &cmd {
-            let cur = selected
-                .clone()
-                .or_else(|| pick(&None).0.as_ref().map(app_id))
-                .unwrap_or_default();
-            if let Some(next) = next_source(&cur) {
-                selected = Some(next);
-            }
-        }
-        let (sess, count) = pick(&selected);
-        if let (Ok(c), Some(s)) = (&cmd, &sess)
-            && !matches!(c, Cmd::Source)
+        let cmd = rx.recv_timeout(Duration::from_millis(1000)).ok();
+        let n = bars.load(Ordering::Relaxed).max(1);
+        picked.resize(n, None);
+        let (all, current) = sessions();
+        let apps: Vec<&str> = all.iter().map(|(_, n)| n.app.as_str()).collect();
+        let picks: Vec<Option<&str>> = picked.iter().map(|p| p.as_deref()).collect();
+        let mut shown = assign(&apps, current.as_deref(), &picks, n);
+        drop(picks);
+
+        if let Some((bar, c)) = cmd
+            && bar < n
         {
-            // Read the state BEFORE sending the toggle: players that react fast would
-            // otherwise make us mistake the new state for the old one.
-            let before = if matches!(c, Cmd::Toggle) {
-                read(s).map(|n| n.playing)
-            } else {
-                None
-            };
-            let _ = match c {
-                Cmd::Toggle => s.TryTogglePlayPauseAsync().and_then(|o| o.join()),
-                Cmd::Next => s.TrySkipNextAsync().and_then(|o| o.join()),
-                Cmd::Prev => s.TrySkipPreviousAsync().and_then(|o| o.join()),
-                Cmd::Source => unreachable!(),
-            };
-            if let Some(before) = before {
-                // Players report the new status late: flip the icon now, then wait (up to
-                // ~2s) for the real state to change so it can't flicker back.
-                if let Ok(mut g) = state.lock()
-                    && let Some(n) = g.as_mut()
-                {
-                    n.playing = !before;
-                    ctx.request_repaint();
-                }
-                for _ in 0..20 {
-                    std::thread::sleep(Duration::from_millis(100));
-                    if read(s).map(|n| n.playing) != Some(before) {
-                        break;
+            match c {
+                Cmd::Source => {
+                    // The next app after the one this bar shows.
+                    if all.len() > 1 {
+                        let next = shown[bar].map_or(0, |i| (i + 1) % all.len());
+                        picked[bar] = Some(all[next].1.app.clone());
+                        shown[bar] = Some(next);
                     }
                 }
-            } else {
-                std::thread::sleep(Duration::from_millis(250));
+                c => {
+                    if let Some((s, now)) = shown[bar].and_then(|i| all.get(i)) {
+                        // The state BEFORE the toggle: fast players would otherwise make us
+                        // mistake the new state for the old one.
+                        let before = matches!(c, Cmd::Toggle).then_some(now.playing);
+                        let _ = match c {
+                            Cmd::Toggle => s.TryTogglePlayPauseAsync().and_then(|o| o.join()),
+                            Cmd::Next => s.TrySkipNextAsync().and_then(|o| o.join()),
+                            Cmd::Prev => s.TrySkipPreviousAsync().and_then(|o| o.join()),
+                            Cmd::Source => unreachable!(),
+                        };
+                        if let Some(before) = before {
+                            // Players report the new status late: flip the icon now on every
+                            // bar showing this app, then wait (up to ~2s) for the real state.
+                            if let Ok(mut g) = state.lock() {
+                                for n in g.iter_mut().flatten() {
+                                    if n.app == now.app {
+                                        n.playing = !before;
+                                    }
+                                }
+                                ctx.request_repaint();
+                            }
+                            for _ in 0..20 {
+                                std::thread::sleep(Duration::from_millis(100));
+                                if read(s).map(|n| n.playing) != Some(before) {
+                                    break;
+                                }
+                            }
+                        } else {
+                            std::thread::sleep(Duration::from_millis(250));
+                        }
+                    }
+                }
             }
         }
-        let now = sess.as_ref().and_then(read).map(|mut n| {
-            n.sources = count;
-            n
-        });
+
+        // Fresh reads after any command.
+        let count = all.len();
+        let fresh: Vec<Option<Now>> = shown
+            .iter()
+            .map(|i| {
+                i.and_then(|i| all.get(i))
+                    .and_then(|(s, _)| read(s))
+                    .map(|mut n| {
+                        n.sources = count;
+                        n
+                    })
+            })
+            .collect();
         if let Ok(mut g) = state.lock()
-            && *g != now {
-                *g = now;
-                ctx.request_repaint();
-            }
+            && *g != fresh
+        {
+            *g = fresh;
+            ctx.request_repaint();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ids_assign(apps: &[&str], current: Option<&str>, picked: &[Option<&str>], bars: usize) -> Vec<Option<usize>> {
+        assign(apps, current, picked, bars)
+    }
+
+    #[test]
+    fn second_monitor_shows_a_different_app_by_default() {
+        let apps = ["Spotify.exe", "Chrome"];
+        assert_eq!(ids_assign(&apps, Some("Spotify.exe"), &[], 2), vec![Some(0), Some(1)]);
+        assert_eq!(ids_assign(&apps, Some("Chrome"), &[], 2), vec![Some(1), Some(0)]);
+    }
+
+    #[test]
+    fn one_app_shows_on_every_monitor() {
+        assert_eq!(ids_assign(&["Spotify.exe"], Some("Spotify.exe"), &[], 2), vec![Some(0), Some(0)]);
+        assert_eq!(ids_assign(&[], None, &[], 2), vec![None, None]);
+    }
+
+    #[test]
+    fn a_picked_app_sticks_to_its_monitor() {
+        let apps = ["Spotify.exe", "Chrome", "VLC"];
+        assert_eq!(
+            ids_assign(&apps, Some("Spotify.exe"), &[None, Some("VLC")], 2),
+            vec![Some(0), Some(2)]
+        );
+        // A picked app that went away falls back to the default.
+        assert_eq!(
+            ids_assign(&apps, Some("Spotify.exe"), &[Some("gone"), None], 2),
+            vec![Some(0), Some(1)]
+        );
     }
 }

@@ -87,6 +87,8 @@ struct Cowbar {
     osd: osd::Osd,
     updater: update::Updater,
     osd_seen: u64,
+    /// When the volume was last changed from cowbar (keys, scroll), to ignore stale samples.
+    vol_touched: Instant,
     /// An error from the audio worker, shown in the red config pill on the next frame.
     audio_errors: std::sync::Arc<std::sync::Mutex<Option<String>>>,
     preview: popup::Preview,
@@ -236,6 +238,7 @@ impl Cowbar {
             osd: osd::Osd::default(),
             updater,
             osd_seen: 0,
+            vol_touched: Instant::now() - Duration::from_secs(10),
             audio_errors: std::sync::Arc::new(std::sync::Mutex::new(None)),
             preview: popup::Preview::new(),
             hover: None,
@@ -405,7 +408,10 @@ impl Cowbar {
             .load(std::sync::atomic::Ordering::SeqCst);
         self.tasks = std::mem::take(&mut snap.tasks);
         self.desks = snap.desks;
-        self.vol_val = snap.vol;
+        // Right after a volume change, the sample can be from just before it: keep ours.
+        if self.vol_touched.elapsed() > Duration::from_millis(700) {
+            self.vol_val = snap.vol;
+        }
         self.cpu = snap.cpu;
         self.used_gb = snap.used_gb;
         self.total_gb = snap.total_gb;
@@ -467,11 +473,13 @@ impl Cowbar {
             self.osd_seen = ev;
             if let Some((pct, muted)) = hotkey::VOLUME_NOW.lock().ok().and_then(|v| *v) {
                 self.vol_val = Some((pct, muted));
+                self.vol_touched = Instant::now();
                 self.osd.show_now(osd::Show::Volume { pct, muted }, mon, y);
             }
         }
         if let Some(k) = hotkey::take_media_cmd() {
-            let now = self.media.now();
+            // Media keys control the main monitor's player.
+            let now = self.media.now(0);
             let (cmd, icon) = match k {
                 hotkey::VK_MEDIA_NEXT => (media::Cmd::Next, osd::MediaIcon::Next),
                 hotkey::VK_MEDIA_PREV => (media::Cmd::Prev, osd::MediaIcon::Prev),
@@ -485,7 +493,7 @@ impl Cowbar {
                     },
                 ),
             };
-            self.media.send(cmd);
+            self.media.send(0, cmd);
             let text = match &now {
                 Some(n) if n.artist.is_empty() => n.title.clone(),
                 Some(n) => format!("{} - {}", n.artist, n.title),
@@ -594,8 +602,7 @@ impl Cowbar {
         })
         .response
         .interact(egui::Sense::click())
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text("click: menu    right-click: options");
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
         if brand.clicked() {
             self.menu.mon = mon;
             self.menu.toggle();
@@ -634,8 +641,7 @@ impl Cowbar {
             for (i, pin) in self.pins.iter().enumerate() {
                 let (rect, resp) = left.allocate_exact_size(pin_slot, egui::Sense::click());
                 let resp = resp
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .on_hover_text(&pin.name);
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
                 let p = left.painter();
                 if resp.hovered() {
                     p.rect_filled(rect, radius, pal.surface0.gamma_multiply(0.6));
@@ -808,12 +814,7 @@ impl Cowbar {
         let strip_id = ui.scope_id().with(("show-desktop", idx));
         let strip_resp = ui
             .interact(strip, strip_id, egui::Sense::click())
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text(if self.desktop_up {
-                "bring windows back"
-            } else {
-                "show desktop"
-            });
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
         let hot = ctx.animate_bool_with_time(strip_id.with("hover"), strip_resp.hovered(), 0.14);
         let lit = ctx.animate_bool_with_time(strip_id.with("lit"), self.desktop_up, 0.2);
         // Divider: always there, so the strip can be found.
@@ -895,8 +896,9 @@ impl Cowbar {
             })
             .response
             .interact(egui::Sense::click())
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text(tip);
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+            // Only a failure explains itself on hover.
+            let r = if matches!(ustate, update::State::Failed(_)) { r.on_hover_text(tip) } else { r };
             if r.clicked() {
                 self.updater.go(&ctx);
             }
@@ -922,8 +924,7 @@ impl Cowbar {
             })
             .response
             .interact(egui::Sense::click())
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text("tray icons");
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
             if r.clicked() {
                 self.tray_pop.toggle_at(to_px(r.rect.right()), popup_y, mon);
             }
@@ -944,9 +945,7 @@ impl Cowbar {
             };
             pill(&mut right, pal.surface0, radius, |ui| {
                 ui.label(RichText::new(net::battery_text(b)).color(col));
-            })
-            .response
-            .on_hover_text(net::battery_tip(b));
+            });
         }
         if cfg.network.enabled {
             let (txt, level) = net::summary(&ns);
@@ -960,8 +959,7 @@ impl Cowbar {
             })
             .response
             .interact(egui::Sense::click())
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text("click: connection details");
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
             if r.clicked() {
                 self.net_pop.toggle_at(to_px(r.rect.right()), popup_y, mon);
             }
@@ -970,11 +968,30 @@ impl Cowbar {
         if cfg.ram.enabled {
             let used = self.used_gb;
             let total = self.total_gb;
-            pill(&mut right, pal.surface0, radius, |ui| {
-                ui.label(RichText::new(format!("RAM {used:>4.1}/{total:.0}G")).color(pal.yellow));
+            let pct = if total > 0.0 { used / total * 100.0 } else { 0.0 };
+            // Fixed widths (monospace) so the pill doesn't change size as the numbers do.
+            let txt = match cfg.ram.style.as_str() {
+                "plain" => format!("{used:>4.1}/{total:.0}G"),
+                "percent" => format!("RAM {pct:>3.0}%"),
+                "bare" => format!("{pct:>3.0}%"),
+                _ => format!("RAM {used:>4.1}/{total:.0}G"),
+            };
+            let r = pill(&mut right, pal.surface0, radius, |ui| {
+                ui.label(RichText::new(txt).color(pal.yellow));
             })
             .response
-            .on_hover_text("memory in use / total");
+            .interact(egui::Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+            if r.clicked() {
+                // Next look; saved to the config so it sticks.
+                let styles = config::RAM_STYLES;
+                let cur = styles.iter().position(|s| *s == cfg.ram.style).unwrap_or(0);
+                let next = styles[(cur + 1) % styles.len()];
+                self.loaded.cfg.ram.style = next.to_string();
+                if let Err(e) = config::set_key("ram", "style", &format!("\"{next}\"")) {
+                    self.cfg_error = Some(e);
+                }
+            }
         }
         if cfg.cpu.enabled {
             let cpu = self.cpu;
@@ -994,8 +1011,7 @@ impl Cowbar {
                 })
                 .response
                 .interact(egui::Sense::click())
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text("click: volume\nscroll: volume    middle-click: mute");
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
                 if r.hovered() {
                     // One wheel notch is ~50 points of scroll: 2% per notch, 1% minimum.
                     let dy = ui.input(|i| i.smooth_scroll_delta.y);
@@ -1003,6 +1019,10 @@ impl Cowbar {
                         let step = ((dy / 50.0 * 2.0).round() as i32).clamp(-10, 10);
                         let step = if step == 0 { dy.signum() as i32 } else { step };
                         volume::nudge(step);
+                        if let Some((p, _)) = self.vol_val.as_mut() {
+                            *p = (*p as i32 + step).clamp(0, 100) as u32;
+                        }
+                        self.vol_touched = Instant::now();
                         self.sampler.poke();
                     }
                 }
@@ -1052,7 +1072,7 @@ impl Cowbar {
         // Media pill: "artist - title", prev / play-pause / next, and an arrow that opens the
         // audio output picker. Hidden when nothing plays.
         if cfg.media.enabled
-            && let Some(now) = self.media.now() {
+            && let Some(now) = self.media.now(idx) {
                 let label = if now.artist.is_empty() {
                     now.title.clone()
                 } else {
@@ -1084,7 +1104,6 @@ impl Cowbar {
                     ));
                     if aresp
                         .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .on_hover_text("choose audio output")
                         .clicked()
                     {
                         arrow_right = Some(arc.right());
@@ -1174,22 +1193,15 @@ impl Cowbar {
                     }
                     let col = if now.playing { pal.text } else { pal.subtext };
                     let r = marquee(ui, &label, cfg.media.max_chars, col, cfg.bar.font_size);
+                    // No tooltip: it covered the whole player. With several apps playing, the
+                    // hand cursor says it's clickable, and a click switches between them.
                     let multi = now.sources > 1;
-                    let tip = if multi {
-                        format!(
-                            "{} - {}\nplaying in {} apps: click to switch",
-                            now.artist, now.title, now.sources
-                        )
-                    } else {
-                        format!("{} - {}", now.artist, now.title)
-                    };
-                    let r = r.on_hover_text(tip);
                     if multi && r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                         cmd = Some(media::Cmd::Source);
                     }
                 });
                 if let Some(c) = cmd {
-                    self.media.send(c);
+                    self.media.send(idx, c);
                 }
                 if let Some(x) = arrow_right {
                     self.open_picker(to_px(x), popup_y, mon);
@@ -1229,8 +1241,7 @@ impl Cowbar {
                     if current { pal.base } else { pal.subtext },
                 );
                 let resp = resp
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .on_hover_text(format!("desktop {}", i + 1));
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
                 if resp.clicked() && !current {
                     let from = d.current;
                     std::thread::spawn(move || workspaces::switch(from, i));
@@ -1264,7 +1275,6 @@ impl Cowbar {
             );
             if resp
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text("new desktop")
                 .clicked()
             {
                 std::thread::spawn(workspaces::add);
@@ -1502,6 +1512,7 @@ impl eframe::App for Cowbar {
             // the setup starts the new version when it's done).
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
+        self.media.set_bars(self.mons.len());
         self.tray_pop.show(&ctx, &pal);
         self.osd_frame(&ctx, &pal);
         let ns = self.net.get();

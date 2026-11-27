@@ -55,8 +55,6 @@ pub struct Battery {
     pub pct: u8,
     pub charging: bool,
     pub plugged: bool,
-    /// Time left on battery, when Windows knows it.
-    pub left: Option<Duration>,
 }
 
 #[derive(Clone, Default)]
@@ -227,7 +225,6 @@ fn battery() -> Option<Battery> {
         pct: s.BatteryLifePercent,
         charging: s.BatteryFlag & 8 != 0,
         plugged: s.ACLineStatus == 1,
-        left: (s.BatteryLifeTime != u32::MAX).then(|| Duration::from_secs(s.BatteryLifeTime as u64)),
     })
 }
 
@@ -374,18 +371,6 @@ pub fn battery_text(b: &Battery) -> String {
         ""
     };
     format!("BAT {:>3}%{mark}", b.pct)
-}
-
-pub fn battery_tip(b: &Battery) -> String {
-    if b.charging {
-        "charging".into()
-    } else if b.plugged {
-        "plugged in".into()
-    } else if let Some(l) = b.left {
-        format!("{} left", dur(l))
-    } else {
-        "on battery".into()
-    }
 }
 
 // ---------------------------------------------------------------------------------------------

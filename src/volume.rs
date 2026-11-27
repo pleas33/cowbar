@@ -47,7 +47,10 @@ impl Volume {
 
     /// Apply a volume key: up/down by 2 points (up also unmutes), or flip mute.
     pub fn apply_key(&mut self, vk: u32) {
-        let _ = self.read();
+        // Reuse the open device; look it up again only if it stopped answering.
+        if self.ep.as_ref().is_none_or(|e| unsafe { e.GetMasterVolumeLevelScalar() }.is_err()) {
+            let _ = self.read();
+        }
         let Some(ep) = self.ep.as_ref() else { return };
         unsafe {
             match vk {
@@ -92,32 +95,61 @@ fn open() -> Option<IAudioEndpointVolume> {
 }
 
 /// Change the default output volume by `delta` percentage points (clamped to 0..=100) and
-/// unmute if it was raised. Runs on its own short-lived thread because COM objects are
-/// thread-bound and the UI thread must never wait on an audio driver.
+/// unmute if it was raised. One worker thread applies every change in order, adding up any
+/// that arrive while it's busy, so fast scrolling can't apply out of order or skip.
 pub fn nudge(delta: i32) {
-    std::thread::spawn(move || unsafe {
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        let Some(ep) = open() else { return };
-        let Ok(cur) = ep.GetMasterVolumeLevelScalar() else {
-            return;
-        };
-        let pct = ((cur * 100.0).round() as i32 + delta).clamp(0, 100);
-        let _ = ep.SetMasterVolumeLevelScalar(pct as f32 / 100.0, std::ptr::null());
-        if delta > 0 {
-            let _ = ep.SetMute(false, std::ptr::null());
-        }
-    });
+    let _ = worker().send(Op::Nudge(delta));
 }
 
 /// Flip mute on the default output.
 pub fn toggle_mute() {
-    std::thread::spawn(|| unsafe {
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        let Some(ep) = open() else { return };
-        if let Ok(m) = ep.GetMute() {
-            let _ = ep.SetMute(!m.as_bool(), std::ptr::null());
-        }
-    });
+    let _ = worker().send(Op::Mute);
+}
+
+enum Op {
+    Nudge(i32),
+    Mute,
+}
+
+fn worker() -> &'static std::sync::mpsc::Sender<Op> {
+    static TX: std::sync::OnceLock<std::sync::mpsc::Sender<Op>> = std::sync::OnceLock::new();
+    TX.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<Op>();
+        std::thread::spawn(move || unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let mut ep = open();
+            while let Ok(first) = rx.recv() {
+                let mut delta = 0;
+                let mut mutes = 0;
+                for op in std::iter::once(first).chain(rx.try_iter()) {
+                    match op {
+                        Op::Nudge(d) => delta += d,
+                        Op::Mute => mutes += 1,
+                    }
+                }
+                // The default device may have changed, or the old one gone away.
+                if ep.as_ref().is_none_or(|e| e.GetMasterVolumeLevelScalar().is_err()) {
+                    ep = open();
+                }
+                let Some(e) = ep.as_ref() else { continue };
+                if mutes % 2 == 1
+                    && let Ok(m) = e.GetMute()
+                {
+                    let _ = e.SetMute(!m.as_bool(), std::ptr::null());
+                }
+                if delta != 0
+                    && let Ok(cur) = e.GetMasterVolumeLevelScalar()
+                {
+                    let pct = ((cur * 100.0).round() as i32 + delta).clamp(0, 100);
+                    let _ = e.SetMasterVolumeLevelScalar(pct as f32 / 100.0, std::ptr::null());
+                    if delta > 0 {
+                        let _ = e.SetMute(false, std::ptr::null());
+                    }
+                }
+            }
+        });
+        tx
+    })
 }
 
 static SET_TX: std::sync::OnceLock<std::sync::mpsc::Sender<u32>> = std::sync::OnceLock::new();
