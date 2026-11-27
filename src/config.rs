@@ -62,6 +62,12 @@ enabled = true
 [volume]
 enabled = true
 
+[network]                      # connection, Wi-Fi signal, ping; warns when it drops
+enabled = true
+
+[battery]                      # only shown on machines with a battery
+enabled = true
+
 # Script modules: show the output of any command as a pill. Copy, uncomment, edit.
 # The first line of output is the text; extra lines become the tooltip. Or print JSON:
 #   {"text": "hi", "tooltip": "more", "color": "green"}
@@ -101,6 +107,8 @@ pub struct Config {
     pub cpu: Toggle,
     pub ram: Toggle,
     pub volume: Toggle,
+    pub network: Toggle,
+    pub battery: Toggle,
     pub colors: Colors,
     pub custom: BTreeMap<String, Custom>,
 }
@@ -223,6 +231,8 @@ impl Default for Config {
             cpu: Toggle { enabled: true },
             ram: Toggle { enabled: true },
             volume: Toggle { enabled: true },
+            network: Toggle { enabled: true },
+            battery: Toggle { enabled: true },
             colors: Colors::default(),
             custom: BTreeMap::new(),
         }

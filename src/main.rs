@@ -8,6 +8,7 @@ mod health;
 mod hotkey;
 mod media;
 mod menu;
+mod net;
 mod picker;
 mod pins;
 mod popup;
@@ -16,6 +17,7 @@ mod scripts;
 mod startup;
 mod tasks;
 mod theme;
+mod tray;
 mod themes;
 mod volume;
 mod startguard;
@@ -77,6 +79,9 @@ struct Cowbar {
     styled_text: Color32,
     picker: picker::OutputPicker,
     volpop: volpop::VolumePopup,
+    tray_pop: tray::TrayPopup,
+    net: net::Net,
+    net_pop: net::NetPopup,
     /// An error from the audio worker, shown in the red config pill on the next frame.
     audio_errors: std::sync::Arc<std::sync::Mutex<Option<String>>>,
     preview: popup::Preview,
@@ -216,6 +221,12 @@ impl Cowbar {
             styled_text: Color32::TRANSPARENT,
             picker: picker::OutputPicker::default(),
             volpop: volpop::VolumePopup::default(),
+            tray_pop: {
+                tray::start(cc.egui_ctx.clone());
+                tray::TrayPopup::default()
+            },
+            net: net::Net::start(cc.egui_ctx.clone()),
+            net_pop: net::NetPopup::default(),
             audio_errors: std::sync::Arc::new(std::sync::Mutex::new(None)),
             preview: popup::Preview::new(),
             hover: None,
@@ -807,6 +818,71 @@ impl Cowbar {
             }
         }
 
+        // Tray: a small arrow that drops down the box of tray icons, like "Show hidden icons".
+        {
+            let open = self.tray_pop.open;
+            let r = pill(&mut right, pal.surface0, radius, |ui| {
+                let (rc, _) = ui.allocate_exact_size(egui::vec2(12.0, 16.0), egui::Sense::hover());
+                let c = rc.center();
+                let col = if open { pal.accent } else { pal.subtext };
+                // Points down when closed (the box opens below), up when open.
+                let (a, b) = if open { (2.5, -2.5) } else { (-2.5, 2.5) };
+                ui.painter().add(egui::Shape::line(
+                    vec![
+                        egui::pos2(c.x - 4.0, c.y + a),
+                        egui::pos2(c.x, c.y + b),
+                        egui::pos2(c.x + 4.0, c.y + a),
+                    ],
+                    egui::Stroke::new(1.6, col),
+                ));
+            })
+            .response
+            .interact(egui::Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text("tray icons");
+            if r.clicked() {
+                self.tray_pop.toggle_at(to_px(r.rect.right()), popup_y, mon);
+            }
+        }
+
+        let ns = self.net.get();
+        if cfg.battery.enabled
+            && let Some(b) = &ns.battery
+        {
+            let col = if b.charging || b.plugged {
+                pal.green
+            } else if b.pct <= 15 {
+                pal.red
+            } else if b.pct <= 30 {
+                pal.yellow
+            } else {
+                pal.green
+            };
+            pill(&mut right, pal.surface0, radius, |ui| {
+                ui.label(RichText::new(net::battery_text(b)).color(col));
+            })
+            .response
+            .on_hover_text(net::battery_tip(b));
+        }
+        if cfg.network.enabled {
+            let (txt, level) = net::summary(&ns);
+            let (bg, fg) = match level {
+                0 => (pal.surface0, pal.lavender),
+                1 => (pal.surface0, pal.yellow),
+                _ => (pal.red, pal.base),
+            };
+            let r = pill(&mut right, bg, radius, |ui| {
+                ui.label(RichText::new(txt).color(fg));
+            })
+            .response
+            .interact(egui::Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text("click: connection details");
+            if r.clicked() {
+                self.net_pop.toggle_at(to_px(r.rect.right()), popup_y, mon);
+            }
+        }
+
         if cfg.ram.enabled {
             let used = self.used_gb;
             let total = self.total_gb;
@@ -1330,6 +1406,10 @@ impl eframe::App for Cowbar {
             (t, *x, m, m.top + self.bar_h_px(m) + (4.0 * m.scale) as i32)
         });
         self.preview.update(&ctx, hovered, &pal);
+
+        self.tray_pop.show(&ctx, &pal);
+        let ns = self.net.get();
+        self.net_pop.show(&ctx, &pal, &ns);
 
         // Volume popup.
         if let Some(volpop::Action::Outputs(x, y, m)) =

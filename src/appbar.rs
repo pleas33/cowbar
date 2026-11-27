@@ -439,7 +439,10 @@ fn for_each_taskbar(mut f: impl FnMut(HWND)) {
             if h.0.is_null() {
                 break;
             }
-            f(h);
+            // cowbar's own tray host shares the class name; it's not a taskbar.
+            if h.0 as isize != crate::tray::our_window() {
+                f(h);
+            }
             prev = Some(h);
         }
     }
