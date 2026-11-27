@@ -158,7 +158,7 @@ grid.addEventListener("click", async e => {
 });
 q.addEventListener("input", render);
 
-fetch("themes.json").then(r => r.json()).then(data => {
+fetch("themes.json", { cache: "no-cache" }).then(r => r.json()).then(data => {
   // Community themes first, alphabetically; stock themes last.
   themes = data.sort((a, b) => (a.stock - b.stock) || a.name.localeCompare(b.name));
   render();
