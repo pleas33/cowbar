@@ -1,0 +1,17 @@
+# cowbar theme. Double-click this file to install it, or drop it on the bar.
+name = "storm front"
+author = "cowbar"
+
+[colors]
+base     = "#1c2026"   # bar background
+surface0 = "#262c34"   # pill background
+surface1 = "#353d48"   # borders
+text     = "#dde3ea"   # text
+subtext  = "#98a3b0"   # dim text
+accent   = "#8fb3ff"   # launcher, selection
+pink     = "#d7a2e8"   # clock
+red      = "#f07178"   # errors, close
+yellow   = "#ffcb6b"   # RAM
+green    = "#a3d17a"   # CPU
+teal     = "#6cc8c8"   # volume
+lavender = "#b4b8ff"   # extra

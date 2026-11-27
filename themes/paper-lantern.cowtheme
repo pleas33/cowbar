@@ -1,0 +1,17 @@
+# cowbar theme. Double-click this file to install it, or drop it on the bar.
+name = "paper lantern"
+author = "cowbar"
+
+[colors]
+base     = "#f6efe2"   # bar background
+surface0 = "#e7dcc6"   # pill background
+surface1 = "#d6c7a9"   # borders
+text     = "#3d3428"   # text
+subtext  = "#6e6252"   # dim text
+accent   = "#c8553d"   # launcher, selection
+pink     = "#b84f76"   # clock
+red      = "#b8322b"   # errors, close
+yellow   = "#b07a12"   # RAM
+green    = "#5f8a2e"   # CPU
+teal     = "#2f7f86"   # volume
+lavender = "#6a5fb0"   # extra

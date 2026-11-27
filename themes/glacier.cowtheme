@@ -1,0 +1,17 @@
+# cowbar theme. Double-click this file to install it, or drop it on the bar.
+name = "glacier"
+author = "cowbar"
+
+[colors]
+base     = "#e9f1f7"   # bar background
+surface0 = "#d3e2ee"   # pill background
+surface1 = "#bccfe0"   # borders
+text     = "#22364a"   # text
+subtext  = "#587089"   # dim text
+accent   = "#2f7fc4"   # launcher, selection
+pink     = "#c062a6"   # clock
+red      = "#c8414a"   # errors, close
+yellow   = "#b98a1c"   # RAM
+green    = "#3b8f62"   # CPU
+teal     = "#1f8fa3"   # volume
+lavender = "#6c6fd4"   # extra

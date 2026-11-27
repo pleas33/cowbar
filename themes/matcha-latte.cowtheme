@@ -1,0 +1,17 @@
+# cowbar theme. Double-click this file to install it, or drop it on the bar.
+name = "matcha latte"
+author = "cowbar"
+
+[colors]
+base     = "#eef2e6"   # bar background
+surface0 = "#d9e2cc"   # pill background
+surface1 = "#c3d0b0"   # borders
+text     = "#2f3a2a"   # text
+subtext  = "#5c6b54"   # dim text
+accent   = "#5a8f4e"   # launcher, selection
+pink     = "#c0738e"   # clock
+red      = "#c2453d"   # errors, close
+yellow   = "#b9862a"   # RAM
+green    = "#4f8a3c"   # CPU
+teal     = "#2f8577"   # volume
+lavender = "#7268b8"   # extra

@@ -1,0 +1,17 @@
+# cowbar theme. Double-click this file to install it, or drop it on the bar.
+name = "abyssal"
+author = "cowbar"
+
+[colors]
+base     = "#0b1420"   # bar background
+surface0 = "#132233"   # pill background
+surface1 = "#1e3349"   # borders
+text     = "#cfe3f2"   # text
+subtext  = "#8ba7bf"   # dim text
+accent   = "#3fc1c9"   # launcher, selection
+pink     = "#f08fb5"   # clock
+red      = "#ef6461"   # errors, close
+yellow   = "#f4c95d"   # RAM
+green    = "#6fd08c"   # CPU
+teal     = "#4fb3d9"   # volume
+lavender = "#a78bfa"   # extra

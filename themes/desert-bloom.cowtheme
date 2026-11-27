@@ -1,0 +1,17 @@
+# cowbar theme. Double-click this file to install it, or drop it on the bar.
+name = "desert bloom"
+author = "cowbar"
+
+[colors]
+base     = "#2a201b"   # bar background
+surface0 = "#3a2d26"   # pill background
+surface1 = "#4e3d33"   # borders
+text     = "#f3e4d3"   # text
+subtext  = "#c2ab95"   # dim text
+accent   = "#e07a5f"   # launcher, selection
+pink     = "#f2a5a0"   # clock
+red      = "#d64545"   # errors, close
+yellow   = "#f2cc8f"   # RAM
+green    = "#9fbf6f"   # CPU
+teal     = "#81b29a"   # volume
+lavender = "#b8a1d9"   # extra

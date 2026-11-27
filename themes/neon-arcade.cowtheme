@@ -1,0 +1,17 @@
+# cowbar theme. Double-click this file to install it, or drop it on the bar.
+name = "neon arcade"
+author = "cowbar"
+
+[colors]
+base     = "#140f24"   # bar background
+surface0 = "#221a3a"   # pill background
+surface1 = "#35295a"   # borders
+text     = "#f2e9ff"   # text
+subtext  = "#b2a3d6"   # dim text
+accent   = "#ff4fd8"   # launcher, selection
+pink     = "#ff9ad5"   # clock
+red      = "#ff5470"   # errors, close
+yellow   = "#ffd166"   # RAM
+green    = "#3dffa2"   # CPU
+teal     = "#2de2e6"   # volume
+lavender = "#9d7bff"   # extra

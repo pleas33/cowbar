@@ -1,0 +1,17 @@
+# cowbar theme. Double-click this file to install it, or drop it on the bar.
+name = "moss & ember"
+author = "cowbar"
+
+[colors]
+base     = "#1b1d17"   # bar background
+surface0 = "#2a2d24"   # pill background
+surface1 = "#3c4033"   # borders
+text     = "#e6e1cf"   # text
+subtext  = "#a9a48f"   # dim text
+accent   = "#e8894f"   # launcher, selection
+pink     = "#f2b48a"   # clock
+red      = "#e25c4b"   # errors, close
+yellow   = "#e9c46a"   # RAM
+green    = "#9cc069"   # CPU
+teal     = "#7fb7a4"   # volume
+lavender = "#c3a6d8"   # extra

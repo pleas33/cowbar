@@ -1,0 +1,17 @@
+# cowbar theme. Double-click this file to install it, or drop it on the bar.
+name = "velvet hour"
+author = "cowbar"
+
+[colors]
+base     = "#1d1420"   # bar background
+surface0 = "#2c1f30"   # pill background
+surface1 = "#3f2d45"   # borders
+text     = "#f1e3ea"   # text
+subtext  = "#b9a1b0"   # dim text
+accent   = "#e8708f"   # launcher, selection
+pink     = "#f4a7bb"   # clock
+red      = "#e5484d"   # errors, close
+yellow   = "#f0b866"   # RAM
+green    = "#93c47d"   # CPU
+teal     = "#76b8b3"   # volume
+lavender = "#b9a3e3"   # extra

@@ -1,0 +1,17 @@
+# cowbar theme. Double-click this file to install it, or drop it on the bar.
+name = "phosphor"
+author = "cowbar"
+
+[colors]
+base     = "#0a0f0a"   # bar background
+surface0 = "#122012"   # pill background
+surface1 = "#1c331c"   # borders
+text     = "#b8f5b0"   # text
+subtext  = "#6fae6a"   # dim text
+accent   = "#39ff6a"   # launcher, selection
+pink     = "#8affc1"   # clock
+red      = "#ff5f56"   # errors, close
+yellow   = "#e6f56a"   # RAM
+green    = "#4cff7a"   # CPU
+teal     = "#5ff2d0"   # volume
+lavender = "#a0ffb0"   # extra
