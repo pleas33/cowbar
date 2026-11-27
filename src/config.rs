@@ -68,6 +68,9 @@ enabled = true
 [battery]                      # only shown on machines with a battery
 enabled = true
 
+[osd]                          # volume and media keys show cowbar's pop-up instead of Windows'
+enabled = true
+
 
 # Script modules: show the output of any command as a pill. Copy, uncomment, edit.
 # The first line of output is the text; extra lines become the tooltip. Or print JSON:
@@ -110,6 +113,7 @@ pub struct Config {
     pub volume: Toggle,
     pub network: Toggle,
     pub battery: Toggle,
+    pub osd: Toggle,
     pub colors: Colors,
     pub custom: BTreeMap<String, Custom>,
 }
@@ -234,6 +238,7 @@ impl Default for Config {
             volume: Toggle { enabled: true },
             network: Toggle { enabled: true },
             battery: Toggle { enabled: true },
+            osd: Toggle { enabled: true },
             colors: Colors::default(),
             custom: BTreeMap::new(),
         }

@@ -234,6 +234,97 @@ static BLOCK_START: AtomicBool = AtomicBool::new(false);
 static APP_KEYS: AtomicBool = AtomicBool::new(true);
 static DESKTOP_KEYS: AtomicBool = AtomicBool::new(true);
 static DEBUG: AtomicBool = AtomicBool::new(false);
+/// Volume and media keys are cowbar's (so Windows' own volume/media pop-up never shows).
+static MEDIA_KEYS: AtomicBool = AtomicBool::new(false);
+static MEDIA_TX: OnceLock<Sender<u32>> = OnceLock::new();
+/// The last media key (play/pause, next, previous) for the UI thread, 0 = none.
+static MEDIA_CMD: AtomicU8 = AtomicU8::new(0);
+/// Bumped after every volume key, once the new volume has been applied.
+pub static VOLUME_EVENT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static VOLUME_NOW: Mutex<Option<(u32, bool)>> = Mutex::new(None);
+
+pub const VK_VOLUME_MUTE: u32 = 0xAD;
+pub const VK_VOLUME_DOWN: u32 = 0xAE;
+pub const VK_VOLUME_UP: u32 = 0xAF;
+pub const VK_MEDIA_NEXT: u32 = 0xB0;
+pub const VK_MEDIA_PREV: u32 = 0xB1;
+pub const VK_MEDIA_PLAY_PAUSE: u32 = 0xB3;
+
+/// Turn cowbar's handling of the volume and media keys on or off.
+pub fn set_media_keys(on: bool) {
+    MEDIA_KEYS.store(on, Ordering::SeqCst);
+}
+
+/// The media key pressed since the last call, if any.
+pub fn take_media_cmd() -> Option<u32> {
+    match MEDIA_CMD.swap(0, Ordering::SeqCst) {
+        0 => None,
+        k => Some(k as u32 + 0xAF),
+    }
+}
+
+/// The worker that applies volume keys: COM work never runs in the hook callback.
+fn start_media_worker() {
+    let (tx, rx) = channel::<u32>();
+    if MEDIA_TX.set(tx).is_err() {
+        return;
+    }
+    std::thread::spawn(move || {
+        let mut vol = crate::volume::Volume::new();
+        for vk in rx {
+            match vk {
+                VK_VOLUME_UP | VK_VOLUME_DOWN | VK_VOLUME_MUTE => {
+                    vol.apply_key(vk);
+                    if let Ok(mut v) = VOLUME_NOW.lock() {
+                        *v = vol.read();
+                    }
+                    VOLUME_EVENT.fetch_add(1, Ordering::SeqCst);
+                }
+                // 0xB0.. -> 1.., so 0 can mean "none".
+                k => MEDIA_CMD.store((k - 0xAF) as u8, Ordering::SeqCst),
+            }
+            wake_ui();
+        }
+    });
+}
+
+/// True if the hook took the key.
+fn media_key(vk: u32, down: bool) -> bool {
+    if !MEDIA_KEYS.load(Ordering::Relaxed)
+        || !matches!(
+            vk,
+            VK_VOLUME_MUTE
+                | VK_VOLUME_DOWN
+                | VK_VOLUME_UP
+                | VK_MEDIA_NEXT
+                | VK_MEDIA_PREV
+                | VK_MEDIA_PLAY_PAUSE
+        )
+    {
+        return false;
+    }
+    // No worker: let Windows have the key rather than dropping it.
+    let Some(tx) = MEDIA_TX.get() else { return false };
+    if down {
+        // Holding a volume key repeats it; holding a media key must not.
+        let repeatable = matches!(vk, VK_VOLUME_UP | VK_VOLUME_DOWN);
+        let mut st = MEDIA_HELD.lock().unwrap_or_else(|e| e.into_inner());
+        if repeatable || !st.contains(&vk) {
+            st.push(vk);
+            if tx.send(vk).is_err() {
+                return false;
+            }
+        }
+    } else {
+        MEDIA_HELD
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|&k| k != vk);
+    }
+    true
+}
+
+static MEDIA_HELD: Mutex<Vec<u32>> = Mutex::new(Vec::new());
 
 static REQUEST: AtomicBool = AtomicBool::new(false);
 static APP_CMD: AtomicU8 = AtomicU8::new(0);
@@ -361,6 +452,7 @@ pub fn start(ctx: eframe::egui::Context) {
         Ordering::Relaxed,
     );
 
+    start_media_worker();
     let (tx, rx) = channel::<u16>();
     let _ = INJECT.set(tx);
     std::thread::spawn(move || {
@@ -409,6 +501,9 @@ unsafe extern "system" fn proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             let m = wp.0 as u32;
             let down = m == WM_KEYDOWN || m == WM_SYSKEYDOWN;
             let up = m == WM_KEYUP || m == WM_SYSKEYUP;
+            if (down || up) && media_key(k.vkCode, down) {
+                return LRESULT(1);
+            }
             if down || up {
                 let cfg = Cfg {
                     win_space: WIN_SPACE.load(Ordering::Relaxed),

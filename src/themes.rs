@@ -508,6 +508,15 @@ impl Themes {
                         hovered = Some(p);
                     }
                 }
+                section(ui, "gallery");
+                for g in theme::gallery() {
+                    if Self::row(
+                        ui, pal, &g.id, &g.name, &g.author, &g.pal, true, g.id == current, false,
+                        acts,
+                    ) {
+                        hovered = Some(g.pal);
+                    }
+                }
                 section(ui, &format!("yours ({})", users.len()));
                 if users.is_empty() {
                     ui.label(

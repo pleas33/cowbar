@@ -229,6 +229,50 @@ pub fn fill_client(hwnd: HWND) {
     }
 }
 
+/// Overlay windows (the volume pop-up): never take focus from what the user is doing, and let
+/// DWM round the corners, with its soft shadow, to roughly the theme's radius. Cheap to call
+/// every frame: does the work only when the window or the look changes.
+pub fn style_overlay(title: &str, radius: f32, border: eframe::egui::Color32, show_border: bool) {
+    use windows::Win32::UI::WindowsAndMessaging::{GWL_EXSTYLE, WS_EX_NOACTIVATE};
+    static DONE: std::sync::Mutex<(isize, u32, u32)> = std::sync::Mutex::new((0, 0, 0));
+    let Some(hwnd) = find_window(title) else { return };
+    let corner: u32 = if radius <= 0.5 {
+        1 // DWMWCP_DONOTROUND
+    } else if radius < 6.0 {
+        3 // DWMWCP_ROUNDSMALL
+    } else {
+        2 // DWMWCP_ROUND
+    };
+    // COLORREF is 0x00BBGGRR; DWMWA_COLOR_NONE hides the border.
+    let col = if show_border {
+        border.r() as u32 | (border.g() as u32) << 8 | (border.b() as u32) << 16
+    } else {
+        0xFFFF_FFFE
+    };
+    let Ok(mut done) = DONE.lock() else { return };
+    let key = (hwnd.0 as isize, corner, col);
+    if *done == key {
+        return;
+    }
+    *done = key;
+    unsafe {
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | WS_EX_NOACTIVATE.0 as isize);
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            &corner as *const u32 as *const std::ffi::c_void,
+            4,
+        );
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_BORDER_COLOR,
+            &col as *const u32 as *const std::ffi::c_void,
+            4,
+        );
+    }
+}
+
 /// The window with exactly this title, once the OS has created it.
 pub fn find_window(title: &str) -> Option<HWND> {
     let t = wide(title);

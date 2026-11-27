@@ -386,14 +386,47 @@ pub fn user_themes() -> Vec<UserTheme> {
     v
 }
 
+mod bundled {
+    include!(concat!(env!("OUT_DIR"), "/gallery.rs"));
+}
+
+/// The theme gallery, built into cowbar: read-only like the stock themes.
+pub fn gallery() -> &'static [UserTheme] {
+    static G: std::sync::OnceLock<Vec<UserTheme>> = std::sync::OnceLock::new();
+    G.get_or_init(|| {
+        let mut v: Vec<UserTheme> = bundled::GALLERY
+            .iter()
+            .filter(|(id, _)| !PRESETS.contains(id))
+            .filter_map(|(id, text)| {
+                let (name, author, pal) = parse_theme(text).ok()?;
+                Some(UserTheme {
+                    id: id.to_string(),
+                    name,
+                    author,
+                    pal,
+                })
+            })
+            .collect();
+        v.sort_by_key(|t| t.name.to_lowercase());
+        v
+    })
+}
+
+fn gallery_theme(id: &str) -> Option<&'static UserTheme> {
+    gallery().iter().find(|t| t.id == id)
+}
+
 pub fn is_stock(id: &str) -> bool {
-    PRESETS.contains(&id)
+    PRESETS.contains(&id) || gallery_theme(id).is_some()
 }
 
 /// A stock theme, or a user theme by id.
 pub fn lookup(id: &str) -> Result<Palette, String> {
     if let Some(p) = preset(id) {
         return Ok(p);
+    }
+    if let Some(t) = gallery_theme(id) {
+        return Ok(t.pal);
     }
     let path = themes_dir().join(format!("{id}.{EXT}"));
     if !path.exists() {
@@ -475,6 +508,9 @@ pub fn describe(id: &str) -> Option<(String, String, Palette)> {
     if let Some(p) = preset(id) {
         return Some((id.to_string(), String::new(), p));
     }
+    if let Some(t) = gallery_theme(id) {
+        return Some((t.name.clone(), t.author.clone(), t.pal));
+    }
     let text = std::fs::read_to_string(themes_dir().join(format!("{id}.{EXT}"))).ok()?;
     parse_theme(&text).ok()
 }
@@ -482,6 +518,17 @@ pub fn describe(id: &str) -> Option<(String, String, Palette)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_bundled_gallery_theme_loads() {
+        for (id, text) in bundled::GALLERY {
+            assert!(parse_theme(text).is_ok(), "themes/{id}.cowtheme: {:?}", parse_theme(text).err());
+        }
+        assert_eq!(
+            gallery().len(),
+            bundled::GALLERY.iter().filter(|(id, _)| !PRESETS.contains(id)).count()
+        );
+    }
 
     #[test]
     fn theme_text_round_trips() {

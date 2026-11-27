@@ -19,6 +19,12 @@ modules.
   right-click for *Switch to / Pin to bar / Close window / End process*, hover for a live preview
 - **Now playing** (Spotify, browsers, anything with Windows media controls) with prev / play / next,
   and an arrow to pick the audio output device; the `VOL` pill opens the same picker
+- **Tray icons** in a drop-down box on the bar. cowbar hosts the notification area itself, so icons
+  appear and change instantly; Explorer keeps a copy, so nothing is lost if cowbar exits
+- **Network pill**: link type, Wi-Fi signal and live ping; yellow when unstable, red when the
+  connection drops. Click it for loss, traffic, a ping graph and a log of recent drops
+- **Battery pill** on machines with a battery
+- **Volume and media key pop-up**: cowbar's own, themed, instead of Windows' (`[osd]` in the config)
 - **Desktops**: `1 2 +` pills to switch, add and close virtual desktops
 - **Show desktop** strip at the far top-right of the bar, like the one on the Windows taskbar
 - **Right-click the bar** anywhere for Themes, Task Manager, the config and Quit
@@ -99,6 +105,7 @@ on_click = "start https://wttr.in"
 
 Right-click anywhere on the bar and choose *Themes...*:
 
+- **Built in**: every theme from the [gallery](https://pleas33.github.io/cowbar/) ships with cowbar.
 - **Use one**: click it. Hovering a theme previews it on the bar first.
 - **Make one**: *+ new* (starts from your current colors) or *edit* on any theme. Pick each of the
   12 colors with the picker or type a hex code; the bar shows your changes as you go.

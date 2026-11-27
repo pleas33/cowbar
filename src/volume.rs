@@ -44,6 +44,30 @@ impl Volume {
         }
         r
     }
+
+    /// Apply a volume key: up/down by 2 points (up also unmutes), or flip mute.
+    pub fn apply_key(&mut self, vk: u32) {
+        let _ = self.read();
+        let Some(ep) = self.ep.as_ref() else { return };
+        unsafe {
+            match vk {
+                crate::hotkey::VK_VOLUME_MUTE => {
+                    if let Ok(m) = ep.GetMute() {
+                        let _ = ep.SetMute(!m.as_bool(), std::ptr::null());
+                    }
+                }
+                _ => {
+                    let Ok(cur) = ep.GetMasterVolumeLevelScalar() else { return };
+                    let d = if vk == crate::hotkey::VK_VOLUME_UP { 2 } else { -2 };
+                    let pct = ((cur * 100.0).round() as i32 + d).clamp(0, 100);
+                    let _ = ep.SetMasterVolumeLevelScalar(pct as f32 / 100.0, std::ptr::null());
+                    if d > 0 {
+                        let _ = ep.SetMute(false, std::ptr::null());
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn default_id() -> Option<String> {

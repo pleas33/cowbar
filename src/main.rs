@@ -9,6 +9,7 @@ mod hotkey;
 mod media;
 mod menu;
 mod net;
+mod osd;
 mod picker;
 mod pins;
 mod popup;
@@ -82,6 +83,8 @@ struct Cowbar {
     tray_pop: tray::TrayPopup,
     net: net::Net,
     net_pop: net::NetPopup,
+    osd: osd::Osd,
+    osd_seen: u64,
     /// An error from the audio worker, shown in the red config pill on the next frame.
     audio_errors: std::sync::Arc<std::sync::Mutex<Option<String>>>,
     preview: popup::Preview,
@@ -227,6 +230,8 @@ impl Cowbar {
             },
             net: net::Net::start(cc.egui_ctx.clone()),
             net_pop: net::NetPopup::default(),
+            osd: osd::Osd::default(),
+            osd_seen: 0,
             audio_errors: std::sync::Arc::new(std::sync::Mutex::new(None)),
             preview: popup::Preview::new(),
             hover: None,
@@ -245,6 +250,7 @@ impl Cowbar {
             me.loaded.cfg.tasks.enabled && me.loaded.cfg.tasks.keys,
             me.loaded.cfg.workspaces.enabled && me.loaded.cfg.workspaces.keys,
         );
+        hotkey::set_media_keys(me.loaded.cfg.osd.enabled);
         hotkey::start(cc.egui_ctx.clone());
         startguard::set_enabled(me.loaded.cfg.launcher.block_start);
         startguard::start();
@@ -276,6 +282,7 @@ impl Cowbar {
                 appbar::set_hide(self.loaded.cfg.bar.hide_taskbar);
                 fullscreen::set_enabled(self.loaded.cfg.bar.hide_in_fullscreen);
                 startguard::set_enabled(self.loaded.cfg.launcher.block_start);
+                hotkey::set_media_keys(self.loaded.cfg.osd.enabled);
                 hotkey::configure(
                     self.loaded.cfg.launcher.win_space,
                     self.loaded.cfg.launcher.block_start,
@@ -436,6 +443,44 @@ impl Cowbar {
             });
             self.pin_icons.insert(pin.lnk.clone(), tex);
         }
+    }
+
+    /// Volume and media keys: apply media commands, and show the pop-up.
+    fn osd_frame(&mut self, ctx: &egui::Context, pal: &theme::Palette) {
+        let mon = self.mons[appbar::monitor_index_at_cursor(&self.mons)];
+        let y = mon.top + self.bar_h_px(mon) + (8.0 * mon.scale) as i32;
+        let ev = hotkey::VOLUME_EVENT.load(std::sync::atomic::Ordering::SeqCst);
+        if ev != self.osd_seen {
+            self.osd_seen = ev;
+            if let Some((pct, muted)) = hotkey::VOLUME_NOW.lock().ok().and_then(|v| *v) {
+                self.vol_val = Some((pct, muted));
+                self.osd.show_now(osd::Show::Volume { pct, muted }, mon, y);
+            }
+        }
+        if let Some(k) = hotkey::take_media_cmd() {
+            let now = self.media.now();
+            let (cmd, icon) = match k {
+                hotkey::VK_MEDIA_NEXT => (media::Cmd::Next, osd::MediaIcon::Next),
+                hotkey::VK_MEDIA_PREV => (media::Cmd::Prev, osd::MediaIcon::Prev),
+                _ => (
+                    media::Cmd::Toggle,
+                    // Shows what it is about to become.
+                    if now.as_ref().is_some_and(|n| n.playing) {
+                        osd::MediaIcon::Pause
+                    } else {
+                        osd::MediaIcon::Play
+                    },
+                ),
+            };
+            self.media.send(cmd);
+            let text = match &now {
+                Some(n) if n.artist.is_empty() => n.title.clone(),
+                Some(n) => format!("{} - {}", n.artist, n.title),
+                None => "nothing playing".into(),
+            };
+            self.osd.show_now(osd::Show::Media { icon, text }, mon, y);
+        }
+        self.osd.draw(ctx, pal);
     }
 
     /// Bar height in physical pixels on `mon`. `bar.height` is given for the primary monitor; other
@@ -1408,6 +1453,7 @@ impl eframe::App for Cowbar {
         self.preview.update(&ctx, hovered, &pal);
 
         self.tray_pop.show(&ctx, &pal);
+        self.osd_frame(&ctx, &pal);
         let ns = self.net.get();
         self.net_pop.show(&ctx, &pal, &ns);
 
