@@ -338,7 +338,16 @@ impl Cowbar {
                 format!(r"C:\Windows\Fonts\{}", cfg.bar.font)
             };
             let mut fonts = egui::FontDefinitions::default();
-            match std::fs::read(&path) {
+            // Cascadia Mono, the default, ships with Windows 11 but not Windows 10: there, the
+            // default quietly becomes Consolas (on every Windows) instead of an error pill.
+            let read = std::fs::read(&path).or_else(|e| {
+                if cfg.bar.font.eq_ignore_ascii_case("CascadiaMono.ttf") {
+                    std::fs::read(r"C:\Windows\Fonts\consola.ttf")
+                } else {
+                    Err(e)
+                }
+            });
+            match read {
                 Ok(bytes) => {
                     fonts.font_data.insert(
                         "user".into(),
@@ -867,7 +876,7 @@ impl Cowbar {
         {
             let open = self.tray_pop.open;
             let r = pill(&mut right, pal.surface0, radius, |ui| {
-                let (rc, _) = ui.allocate_exact_size(egui::vec2(12.0, 16.0), egui::Sense::hover());
+                let (rc, _) = ui.allocate_exact_size(egui::vec2(12.0, ui.text_style_height(&egui::TextStyle::Body)), egui::Sense::hover());
                 let c = rc.center();
                 let col = if open { pal.accent } else { pal.subtext };
                 // Points down when closed (the box opens below), up when open.
@@ -1022,7 +1031,7 @@ impl Cowbar {
 
                     // Output arrow, the rightmost item.
                     let (arc, aresp) =
-                        ui.allocate_exact_size(egui::vec2(14.0, 18.0), egui::Sense::click());
+                        ui.allocate_exact_size(egui::vec2(14.0, ui.text_style_height(&egui::TextStyle::Body)), egui::Sense::click());
                     let acol = if aresp.hovered() {
                         pal.pink
                     } else {
@@ -1048,7 +1057,7 @@ impl Cowbar {
 
                     let btn = |ui: &mut egui::Ui, kind: u8, playing: bool| -> bool {
                         let (rc, resp) =
-                            ui.allocate_exact_size(egui::vec2(16.0, 18.0), egui::Sense::click());
+                            ui.allocate_exact_size(egui::vec2(16.0, ui.text_style_height(&egui::TextStyle::Body)), egui::Sense::click());
                         let col = if resp.hovered() { pal.pink } else { pal.accent };
                         let c = rc.center();
                         let p = ui.painter();
@@ -1298,7 +1307,7 @@ fn marquee(ui: &mut egui::Ui, text: &str, max_chars: usize, color: egui::Color32
         f.layout_no_wrap(text.to_string(), font.clone(), color)
     });
     let (rect, resp) = ui.allocate_exact_size(
-        egui::vec2(width.min(full.size().x.max(cell)), 18.0),
+        egui::vec2(width.min(full.size().x.max(cell)), ui.text_style_height(&egui::TextStyle::Body)),
         egui::Sense::click(),
     );
     let painter = ui.painter().with_clip_rect(rect);

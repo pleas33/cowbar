@@ -326,6 +326,28 @@ fn media_key(vk: u32, down: bool) -> bool {
 
 static MEDIA_HELD: Mutex<Vec<u32>> = Mutex::new(Vec::new());
 
+/// When a real (not injected) mouse button last went down, in `now_ms` time; 0 = never.
+static LAST_CLICK_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Milliseconds since the user last pressed a mouse button, if ever.
+pub fn ms_since_click() -> Option<u64> {
+    let t = LAST_CLICK_MS.load(Ordering::Relaxed);
+    (t != 0).then(|| now_ms().saturating_sub(t))
+}
+
+/// Low-level mouse hook: only notes when a button goes down. Never blocks or changes input.
+unsafe extern "system" fn mouse_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    // WM_LBUTTONDOWN, WM_RBUTTONDOWN, WM_MBUTTONDOWN, WM_XBUTTONDOWN.
+    if code == 0 && matches!(wp.0 as u32, 0x0201 | 0x0204 | 0x0207 | 0x020B) {
+        let m = unsafe { &*(lp.0 as *const windows::Win32::UI::WindowsAndMessaging::MSLLHOOKSTRUCT) };
+        // LLMHF_INJECTED: clicks made by software, not the user.
+        if m.flags & 1 == 0 {
+            LAST_CLICK_MS.store(now_ms().max(1), Ordering::Relaxed);
+        }
+    }
+    unsafe { CallNextHookEx(None, code, wp, lp) }
+}
+
 static REQUEST: AtomicBool = AtomicBool::new(false);
 static APP_CMD: AtomicU8 = AtomicU8::new(0);
 static DESK_CMD: AtomicU8 = AtomicU8::new(0);
@@ -479,6 +501,9 @@ pub fn start(ctx: eframe::egui::Context) {
             return;
         }
         debug("keyboard hook installed");
+        // Same thread (it pumps messages): lets the menu tell a click away from Windows moving
+        // focus on its own.
+        let _ = SetWindowsHookExW(windows::Win32::UI::WindowsAndMessaging::WH_MOUSE_LL, Some(mouse_proc), None, 0);
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {}
     });

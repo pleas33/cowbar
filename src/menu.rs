@@ -493,6 +493,13 @@ pub struct Menu {
     sel: Option<usize>,
     seen_focus: bool,
     first_frame: bool,
+    /// Where the cursor was when the menu opened. Until it moves away from there, hovering
+    /// highlights and selects nothing: a cursor that just happens to rest where the menu opens
+    /// must not pick what Enter launches.
+    open_cursor: (i32, i32),
+    mouse_moved: bool,
+    /// The highlight came from hovering (not arrows or typing): it goes when the mouse leaves.
+    sel_by_mouse: bool,
     confirm: Option<&'static str>,
     dbg_focus: Option<bool>,
     /// When the menu last closed. A click on the launcher button first steals focus (closing
@@ -710,6 +717,42 @@ fn grab_focus() {
     }
 }
 
+/// "class 'title' (exe)" of the foreground window, for debug logs.
+fn foreground_desc() -> String {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetClassNameW, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId,
+    };
+    unsafe {
+        let h = GetForegroundWindow();
+        let mut cls = [0u16; 128];
+        let mut title = [0u16; 128];
+        let n = GetClassNameW(h, &mut cls) as usize;
+        let t = GetWindowTextW(h, &mut title) as usize;
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(h, Some(&mut pid));
+        format!(
+            "{} '{}' (pid {pid})",
+            String::from_utf16_lossy(&cls[..n]),
+            String::from_utf16_lossy(&title[..t])
+        )
+    }
+}
+
+fn dbg_close(why: &str) {
+    if std::env::var_os("COWBAR_DEBUG").is_some() {
+        eprintln!("cowbar: menu closing: {why}");
+    }
+}
+
+/// The cursor in physical screen pixels.
+fn cursor_pos() -> (i32, i32) {
+    let mut p = windows::Win32::Foundation::POINT::default();
+    unsafe {
+        let _ = windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut p);
+    }
+    (p.x, p.y)
+}
+
 fn power(action: &str) {
     match action {
         "lock" => run("rundll32.exe", &["user32.dll,LockWorkStation"]),
@@ -730,8 +773,19 @@ impl Menu {
         win != 0 && crate::hotkey::now_ms().saturating_sub(win) < 1500
     }
 
+    /// Did the user just take focus somewhere else themselves: a real mouse click in the last
+    /// 400 ms (clicking outside the menu), or Alt held (Alt+Tab)? Anything else that takes focus
+    /// is Windows moving it on its own.
+    fn user_left() -> bool {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_MENU};
+        let clicked = crate::hotkey::ms_since_click().is_some_and(|ms| ms < 400);
+        let alt = unsafe { GetAsyncKeyState(VK_MENU.0 as i32) } as u16 & 0x8000 != 0;
+        clicked || alt
+    }
+
     pub fn toggle(&mut self) {
         if self.open {
+            dbg_close("toggle");
             self.open = false;
             self.closed_at = Some(std::time::Instant::now());
         } else if self
@@ -748,6 +802,9 @@ impl Menu {
             self.sel = None;
             self.seen_focus = false;
             self.first_frame = true;
+            self.open_cursor = cursor_pos();
+            self.mouse_moved = false;
+            self.sel_by_mouse = false;
             self.focus_tries = 40;
             self.confirm = None;
         }
@@ -786,6 +843,10 @@ impl Menu {
         let mut act: Option<&'static str> = None;
         let mut toggle_pin: Option<String> = None;
 
+        if !self.mouse_moved && cursor_pos() != self.open_cursor {
+            self.mouse_moved = true;
+        }
+        let hover_ok = self.mouse_moved;
         ctx.show_viewport_immediate(ViewportId::from_hash_of("cowbar-menu"), builder, |ui, _| {
             let rect = ui.max_rect();
             ui.painter().rect_filled(rect, 0.0, pal.base);
@@ -802,10 +863,15 @@ impl Menu {
                 // Win press, when it's Windows' Start grabbing focus (the guard sends it away);
                 // then take focus back instead.
                 Some(false) if self.seen_focus => {
-                    if Self::win_just_pressed() {
+                    // Close only when the user moved on: a click elsewhere, or switching
+                    // away from the keyboard. Windows also hands focus back to the previous
+                    // window on its own after a Win press; that must not close the menu, or the
+                    // next Win tap would find it shut and reopen it instead of closing it.
+                    if Self::win_just_pressed() || !Self::user_left() {
                         self.seen_focus = false;
                         self.focus_tries = 20;
                     } else {
+                        dbg_close("focus lost to a click/alt");
                         close = true;
                     }
                 }
@@ -815,10 +881,14 @@ impl Menu {
                 let f = ui.input(|i| i.viewport().focused);
                 if f != self.dbg_focus {
                     eprintln!("cowbar: menu focused={f:?} seen_focus={}", self.seen_focus);
+                    if f == Some(false) {
+                        eprintln!("cowbar: focus went to {}", foreground_desc());
+                    }
                     self.dbg_focus = f;
                 }
             }
             if ui.input(|i| i.viewport().close_requested()) {
+                dbg_close("close requested");
                 close = true;
             }
 
@@ -849,6 +919,7 @@ impl Menu {
                 self.sel = None;
             } else if searching && self.sel.is_none() {
                 self.sel = Some(0);
+                self.sel_by_mouse = false;
             } else if self.sel.is_some_and(|s| s >= hits.len()) {
                 self.sel = Some(hits.len() - 1);
             }
@@ -861,6 +932,7 @@ impl Menu {
                     Some(s) if s + 1 < hits.len() => s + 1,
                     Some(s) => s,
                 });
+                self.sel_by_mouse = false;
                 moved = true;
             }
             if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowUp))
@@ -868,9 +940,11 @@ impl Menu {
                 && s > 0
             {
                 self.sel = Some(s - 1);
+                self.sel_by_mouse = false;
                 moved = true;
             }
             if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+                dbg_close("escape");
                 close = true;
             }
             if ui.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::P))
@@ -883,6 +957,7 @@ impl Menu {
                 if let Some(i) = self.sel.and_then(|s| hits.get(s)) {
                     to_launch = Some(self.entries[*i].kind.clone());
                 }
+                dbg_close("enter");
                 close = true;
             }
 
@@ -945,6 +1020,7 @@ impl Menu {
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
+                    let mut any_hovered = false;
                     if hits.is_empty() {
                         ui.label(egui::RichText::new("no matches").color(pal.subtext));
                     }
@@ -966,7 +1042,7 @@ impl Menu {
                             if moved {
                                 resp.scroll_to_me(None);
                             }
-                        } else if resp.hovered() {
+                        } else if hover_ok && resp.hovered() {
                             ui.painter()
                                 .rect_filled(rc, 3.0, pal.surface0.gamma_multiply(0.5));
                         }
@@ -1005,7 +1081,7 @@ impl Menu {
                         let over_pin = ui
                             .input(|i| i.pointer.hover_pos())
                             .is_some_and(|p| pin_rc.contains(p));
-                        if pinned || selected || resp.hovered() {
+                        if pinned || selected || (hover_ok && resp.hovered()) {
                             let (label, col) = if pinned {
                                 (if over_pin { "unpin" } else { "pinned" }, pal.accent)
                             } else {
@@ -1019,8 +1095,12 @@ impl Menu {
                                 col,
                             );
                         }
-                        if resp.hovered() && ui.input(|i| i.pointer.delta() != egui::Vec2::ZERO) {
+                        if resp.hovered() {
+                            any_hovered = true;
+                        }
+                        if hover_ok && resp.hovered() && ui.input(|i| i.pointer.delta() != egui::Vec2::ZERO) {
                             self.sel = Some(row);
+                            self.sel_by_mouse = true;
                         }
                         if resp.clicked() {
                             let on_pin = ui
@@ -1032,6 +1112,12 @@ impl Menu {
                                 to_launch = Some(e.kind.clone());
                             }
                         }
+                    }
+                    // Mouse left the list: a highlight it made goes with it, so Enter just
+                    // closes again.
+                    if self.sel_by_mouse && !any_hovered {
+                        self.sel = None;
+                        self.sel_by_mouse = false;
                     }
                 });
 
