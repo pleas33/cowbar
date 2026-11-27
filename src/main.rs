@@ -19,6 +19,7 @@ mod startup;
 mod tasks;
 mod theme;
 mod tray;
+mod update;
 mod themes;
 mod volume;
 mod startguard;
@@ -84,6 +85,7 @@ struct Cowbar {
     net: net::Net,
     net_pop: net::NetPopup,
     osd: osd::Osd,
+    updater: update::Updater,
     osd_seen: u64,
     /// An error from the audio worker, shown in the red config pill on the next frame.
     audio_errors: std::sync::Arc<std::sync::Mutex<Option<String>>>,
@@ -187,6 +189,7 @@ impl Cowbar {
         };
         let docked_height = loaded.cfg.bar.height;
         let first_run = loaded.first_run;
+        let updater = update::Updater::start(cc.egui_ctx.clone(), loaded.cfg.update.check);
         let mons = read_monitors();
         let mut guard = appbar::AppBarGuard::register(hwnd);
         appbar::take_over_taskbar(hwnd, loaded.cfg.bar.hide_taskbar);
@@ -231,6 +234,7 @@ impl Cowbar {
             net: net::Net::start(cc.egui_ctx.clone()),
             net_pop: net::NetPopup::default(),
             osd: osd::Osd::default(),
+            updater,
             osd_seen: 0,
             audio_errors: std::sync::Arc::new(std::sync::Mutex::new(None)),
             preview: popup::Preview::new(),
@@ -780,8 +784,10 @@ impl Cowbar {
         // Right: laid out right-to-left, so the first item added is the rightmost. The last 18 px
         // of the bar belong to the show-desktop strip.
         let strip_w = 18.0_f32;
+        // Never closer than 10 px to the clock (centered, 142 px each side): a long song title
+        // shrinks and scrolls instead of running into it.
         let right_rect = egui::Rect::from_min_max(
-            inner.min,
+            egui::pos2(rect.center().x + 130.0 + 12.0 + 10.0, inner.min.y),
             egui::pos2(inner.max.x - strip_w - 2.0, inner.max.y),
         );
         let mut right = ui.new_child(
@@ -789,6 +795,9 @@ impl Cowbar {
                 .max_rect(right_rect)
                 .layout(Layout::right_to_left(Align::Center)),
         );
+        right.set_clip_rect(right_rect.intersect(right.clip_rect()));
+        // Tight spacing on the right so the media player gets the room.
+        right.spacing_mut().item_spacing.x = 4.0;
 
         // Show desktop: a strip at the far top-right corner, like the thin button at the right
         // end of the Windows taskbar. Click to hide every window, click again to bring them back.
@@ -872,6 +881,27 @@ impl Cowbar {
             }
         }
 
+        // A newer cowbar is out: the update pill, at the far right.
+        let (avail, ustate) = self.updater.status();
+        if let Some(rel) = avail {
+            let (txt, bg, fg, tip) = match &ustate {
+                update::State::Downloading => ("updating...".to_string(), pal.surface0, pal.accent, "downloading the update".to_string()),
+                update::State::Installing => ("updating...".to_string(), pal.surface0, pal.accent, "installing - cowbar restarts in a moment".to_string()),
+                update::State::Failed(e) => ("update failed".to_string(), pal.red, pal.base, e.clone()),
+                update::State::Idle => (format!("update {}", rel.version), pal.accent, pal.base, format!("cowbar {} is out - click to update", rel.version)),
+            };
+            let r = pill(&mut right, bg, radius, |ui| {
+                ui.label(RichText::new(txt).color(fg).strong());
+            })
+            .response
+            .interact(egui::Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(tip);
+            if r.clicked() {
+                self.updater.go(&ctx);
+            }
+        }
+
         // Tray: a small arrow that drops down the box of tray icons, like "Show hidden icons".
         {
             let open = self.tray_pop.open;
@@ -941,13 +971,15 @@ impl Cowbar {
             let used = self.used_gb;
             let total = self.total_gb;
             pill(&mut right, pal.surface0, radius, |ui| {
-                ui.label(RichText::new(format!("RAM {used:.1}/{total:.1} GB")).color(pal.yellow));
-            });
+                ui.label(RichText::new(format!("RAM {used:>4.1}/{total:.0}G")).color(pal.yellow));
+            })
+            .response
+            .on_hover_text("memory in use / total");
         }
         if cfg.cpu.enabled {
             let cpu = self.cpu;
             pill(&mut right, pal.surface0, radius, |ui| {
-                ui.label(RichText::new(format!("CPU {cpu:.0}%")).color(pal.green));
+                ui.label(RichText::new(format!("CPU {cpu:>3.0}%")).color(pal.green));
             });
         }
         if cfg.volume.enabled
@@ -956,7 +988,7 @@ impl Cowbar {
                     let (txt, col) = if muted {
                         ("VOL muted".to_string(), pal.red)
                     } else {
-                        (format!("VOL {pct}%"), pal.teal)
+                        (format!("VOL {pct:>3}%"), pal.teal)
                     };
                     ui.label(RichText::new(txt).color(col));
                 })
@@ -1013,6 +1045,9 @@ impl Cowbar {
                     scripts::fire(cmd);
                 }
         }
+
+        // A fixed gap between the media player and the pills to its right.
+        right.add_space(12.0);
 
         // Media pill: "artist - title", prev / play-pause / next, and an arrow that opens the
         // audio output picker. Hidden when nothing plays.
@@ -1284,7 +1319,7 @@ fn pill<R>(
     egui::Frame::new()
         .fill(fill)
         .corner_radius(radius)
-        .inner_margin(egui::Margin::symmetric(9, 3))
+        .inner_margin(egui::Margin::symmetric(4, 3))
         .show(ui, add)
 }
 
@@ -1302,7 +1337,8 @@ fn truncate(s: &str, max: usize) -> String {
 fn marquee(ui: &mut egui::Ui, text: &str, max_chars: usize, color: egui::Color32, size: f32) -> egui::Response {
     let font = egui::FontId::monospace(size);
     let cell = ui.fonts_mut(|f| f.glyph_width(&font, 'M'));
-    let width = cell * max_chars as f32;
+    // At most max_chars wide, and never wider than the room left (it scrolls instead).
+    let width = (cell * max_chars as f32).min(ui.available_width().max(cell * 4.0));
     let full = ui.fonts_mut(|f| {
         f.layout_no_wrap(text.to_string(), font.clone(), color)
     });
@@ -1461,6 +1497,11 @@ impl eframe::App for Cowbar {
         });
         self.preview.update(&ctx, hovered, &pal);
 
+        if self.updater.should_quit() {
+            // The setup is replacing cowbar: quit the normal way (the taskbar comes back, and
+            // the setup starts the new version when it's done).
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
         self.tray_pop.show(&ctx, &pal);
         self.osd_frame(&ctx, &pal);
         let ns = self.net.get();

@@ -9,7 +9,7 @@
 ; Open-Shell is MIT licensed; its license ships in {app}\licenses and is shown on the license page.
 
 #define AppName "cowbar"
-#define AppVersion "2.0.3"
+#define AppVersion "2.0.4"
 #define OpenShellSetup "OpenShellSetup_4_4_198.exe"
 
 [Setup]
@@ -87,6 +87,8 @@ Filename: "{tmp}\{#OpenShellSetup}"; Parameters: "/qn ADDLOCAL=StartMenu"; \
     StatusMsg: "Installing the Start menu blocker (Open-Shell)..."; Flags: waituntilterminated
 Filename: "{app}\cowbar.exe"; Description: "Start cowbar now"; \
     Flags: nowait postinstall skipifsilent runasoriginaluser
+; A silent install is cowbar updating itself: start the new version straight away.
+Filename: "{app}\cowbar.exe"; Flags: nowait runasoriginaluser; Check: WizardSilent
 
 [UninstallRun]
 ; Stop cowbar so it puts the Windows taskbar back, then remove Open-Shell.

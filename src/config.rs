@@ -71,6 +71,9 @@ enabled = true
 [osd]                          # volume and media keys show cowbar's pop-up instead of Windows'
 enabled = true
 
+[update]
+check = true                   # look for new versions (an update pill appears on the bar)
+
 
 # Script modules: show the output of any command as a pill. Copy, uncomment, edit.
 # The first line of output is the text; extra lines become the tooltip. Or print JSON:
@@ -114,6 +117,7 @@ pub struct Config {
     pub network: Toggle,
     pub battery: Toggle,
     pub osd: Toggle,
+    pub update: Update,
     pub colors: Colors,
     pub custom: BTreeMap<String, Custom>,
 }
@@ -202,6 +206,18 @@ impl Default for Workspaces {
 
 #[derive(Deserialize, Clone)]
 #[serde(default, deny_unknown_fields)]
+pub struct Update {
+    pub check: bool,
+}
+
+impl Default for Update {
+    fn default() -> Self {
+        Self { check: true }
+    }
+}
+
+#[derive(Deserialize, Clone)]
+#[serde(default, deny_unknown_fields)]
 pub struct Toggle {
     pub enabled: bool,
 }
@@ -239,6 +255,7 @@ impl Default for Config {
             network: Toggle { enabled: true },
             battery: Toggle { enabled: true },
             osd: Toggle { enabled: true },
+            update: Update { check: true },
             colors: Colors::default(),
             custom: BTreeMap::new(),
         }

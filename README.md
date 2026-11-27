@@ -25,6 +25,8 @@ modules.
   connection drops. Click it for loss, traffic, a ping graph and a log of recent drops
 - **Battery pill** on machines with a battery
 - **Volume and media key pop-up**: cowbar's own, themed, instead of Windows' (`[osd]` in the config)
+- **Updates itself**: an update pill appears when a new version is out; click it and cowbar
+  downloads the setup, installs it and restarts (`[update] check = false` turns it off)
 - **Desktops**: `1 2 +` pills to switch, add and close virtual desktops
 - **Show desktop** strip at the far top-right of the bar, like the one on the Windows taskbar
 - **Right-click the bar** anywhere for Themes, Task Manager, the config and Quit

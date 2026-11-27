@@ -327,7 +327,7 @@ pub fn summary(s: &NetState) -> (String, u8) {
         Link::Offline => return ("NET offline".into(), 2),
         Link::Ethernet => "ETH".to_string(),
         Link::Wifi => match s.signal {
-            Some(q) => format!("WIFI {q}%"),
+            Some(q) => format!("WIFI {q:>3}%"),
             None => "WIFI".into(),
         },
         Link::Other => "NET".into(),
@@ -335,7 +335,11 @@ pub fn summary(s: &NetState) -> (String, u8) {
     if s.down {
         return (format!("{kind} no internet"), 2);
     }
-    let ping = s.ping.map(|p| format!(" {p}ms")).unwrap_or_default();
+    // Fixed width (monospace), so the pill keeps its size as the ping changes.
+    let ping = match s.ping {
+        Some(p) => format!(" {:>3}ms", p.min(999)),
+        None => "   --".into(),
+    };
     (format!("{kind}{ping}"), s.shaky() as u8)
 }
 
@@ -369,7 +373,7 @@ pub fn battery_text(b: &Battery) -> String {
     } else {
         ""
     };
-    format!("BAT {}%{mark}", b.pct)
+    format!("BAT {:>3}%{mark}", b.pct)
 }
 
 pub fn battery_tip(b: &Battery) -> String {
