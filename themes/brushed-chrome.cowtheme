@@ -1,0 +1,17 @@
+# cowbar theme. Double-click this file to install it, or drop it on the bar.
+name = "brushed chrome"
+author = "cowbar"
+
+[colors]
+base     = "#2b2e33"   # bar background
+surface0 = "#3a3e45"   # pill background
+surface1 = "#50555e"   # borders
+text     = "#e4e8ee"   # text
+subtext  = "#a5abb5"   # dim text
+accent   = "#8fc1ff"   # launcher, selection
+pink     = "#c8a8ff"   # clock
+red      = "#ff6b6b"   # errors, close
+yellow   = "#f5d06b"   # RAM
+green    = "#8cd98c"   # CPU
+teal     = "#7fd4d4"   # volume
+lavender = "#b8c4ff"   # extra

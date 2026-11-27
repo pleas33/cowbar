@@ -1,0 +1,17 @@
+# cowbar theme. Double-click this file to install it, or drop it on the bar.
+name = "beige box"
+author = "cowbar"
+
+[colors]
+base     = "#d4d0c8"   # bar background
+surface0 = "#c0bcb2"   # pill background
+surface1 = "#a8a49a"   # borders
+text     = "#1e1e1e"   # text
+subtext  = "#4a4844"   # dim text
+accent   = "#000080"   # launcher, selection
+pink     = "#800080"   # clock
+red      = "#b0201c"   # errors, close
+yellow   = "#806000"   # RAM
+green    = "#107010"   # CPU
+teal     = "#008080"   # volume
+lavender = "#404090"   # extra

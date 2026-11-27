@@ -1,0 +1,17 @@
+# cowbar theme. Double-click this file to install it, or drop it on the bar.
+name = "y2k bubblegum"
+author = "cowbar"
+
+[colors]
+base     = "#fbe4f2"   # bar background
+surface0 = "#f3c8e3"   # pill background
+surface1 = "#e9acd4"   # borders
+text     = "#4a2140"   # text
+subtext  = "#8a5a7e"   # dim text
+accent   = "#e0389a"   # launcher, selection
+pink     = "#b04fd6"   # clock
+red      = "#d6334b"   # errors, close
+yellow   = "#d49a00"   # RAM
+green    = "#3fa34d"   # CPU
+teal     = "#1f9fb3"   # volume
+lavender = "#7a6ae0"   # extra

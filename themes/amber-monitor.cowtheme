@@ -1,0 +1,17 @@
+# cowbar theme. Double-click this file to install it, or drop it on the bar.
+name = "amber monitor"
+author = "cowbar"
+
+[colors]
+base     = "#120c02"   # bar background
+surface0 = "#21170a"   # pill background
+surface1 = "#33240f"   # borders
+text     = "#ffb000"   # text
+subtext  = "#b37a10"   # dim text
+accent   = "#ffc640"   # launcher, selection
+pink     = "#ffd27a"   # clock
+red      = "#ff6a2a"   # errors, close
+yellow   = "#ffb000"   # RAM
+green    = "#e0c050"   # CPU
+teal     = "#d9a440"   # volume
+lavender = "#ffcf8a"   # extra

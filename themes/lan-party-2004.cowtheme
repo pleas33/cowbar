@@ -1,0 +1,17 @@
+# cowbar theme. Double-click this file to install it, or drop it on the bar.
+name = "lan party 2004"
+author = "cowbar"
+
+[colors]
+base     = "#3e4637"   # bar background
+surface0 = "#4c5844"   # pill background
+surface1 = "#5a6a50"   # borders
+text     = "#dfe5d3"   # text
+subtext  = "#a0aa8c"   # dim text
+accent   = "#c4b550"   # launcher, selection
+pink     = "#d8ded3"   # clock
+red      = "#c45a42"   # errors, close
+yellow   = "#c4b550"   # RAM
+green    = "#8fb04a"   # CPU
+teal     = "#8ea88a"   # volume
+lavender = "#b3bda0"   # extra

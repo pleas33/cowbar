@@ -1,0 +1,17 @@
+# cowbar theme. Double-click this file to install it, or drop it on the bar.
+name = "dial-up"
+author = "cowbar"
+
+[colors]
+base     = "#000a3d"   # bar background
+surface0 = "#0a1a5c"   # pill background
+surface1 = "#1a2e80"   # borders
+text     = "#e8ecff"   # text
+subtext  = "#9aa6d8"   # dim text
+accent   = "#00c8c8"   # launcher, selection
+pink     = "#ff80ff"   # clock
+red      = "#ff5555"   # errors, close
+yellow   = "#ffff55"   # RAM
+green    = "#55ff55"   # CPU
+teal     = "#55ffff"   # volume
+lavender = "#aaaaff"   # extra
