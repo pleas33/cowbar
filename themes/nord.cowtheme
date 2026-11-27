@@ -1,0 +1,17 @@
+# cowbar theme. Double-click this file to install it, or drop it on the bar.
+name = "nord"
+author = "cowbar"
+
+[colors]
+base     = "#2e3440"   # bar background
+surface0 = "#3b4252"   # pill background
+surface1 = "#434c5e"   # borders
+text     = "#eceff4"   # text
+subtext  = "#d8dee9"   # dim text
+accent   = "#b48ead"   # launcher, selection
+pink     = "#b48ead"   # clock
+red      = "#bf616a"   # errors, close
+yellow   = "#ebcb8b"   # RAM
+green    = "#a3be8c"   # CPU
+teal     = "#8fbcbb"   # volume
+lavender = "#81a1c1"   # extra

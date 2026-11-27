@@ -1,0 +1,32 @@
+name: Share a theme
+description: Put your cowbar theme in the public gallery
+title: "theme: "
+labels: ["theme-submission"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for sharing! In cowbar, **right-click the bar → Themes...**, hover your theme and
+        click **copy**, then paste below. (Or open your `.cowtheme` file in Notepad and paste it.)
+
+        A maintainer checks the colors, then your theme appears at https://pleas33.github.io/cowbar/
+  - type: textarea
+    id: theme
+    attributes:
+      label: Theme
+      description: The theme text, starting with `name = "..."`
+      render: toml
+      placeholder: |
+        name = "my theme"
+        author = "you"
+
+        [colors]
+        base     = "#1e1e2e"
+        ...
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: Anything else? (optional)
+      description: A screenshot of your bar wearing it is always nice.

@@ -24,6 +24,8 @@ pub enum Action {
     TaskManager,
     CloseDesktop,
     EditConfig,
+    /// Open the themes panel (stock themes, your own, make / import / share).
+    Themes,
     Quit,
 }
 
@@ -49,7 +51,21 @@ pub struct ContextMenu {
 }
 
 impl ContextMenu {
-    pub fn open_at(&mut self, x: i32, y: i32, mon: Mon, items: Vec<(&'static str, Action)>) {
+    /// Where the menu was opened (physical pixels) and on which monitor, so a panel picked from it
+    /// can open in the same spot.
+    pub fn anchor(&self) -> (i32, i32, Mon) {
+        (self.x, self.y, self.mon)
+    }
+
+    /// Every right-click menu on the bar offers Themes, so it is reachable from anywhere on it.
+    pub fn open_at(&mut self, x: i32, y: i32, mon: Mon, mut items: Vec<(&'static str, Action)>) {
+        if !items.iter().any(|(_, a)| *a == Action::Themes) {
+            let at = items
+                .iter()
+                .position(|(_, a)| *a == Action::Quit)
+                .unwrap_or(items.len());
+            items.insert(at, ("Themes...", Action::Themes));
+        }
         if std::env::var_os("COWBAR_DEBUG").is_some() {
             eprintln!(
                 "cowbar: context menu opened at x={x} y={y} items={}",

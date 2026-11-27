@@ -32,6 +32,8 @@ LicenseFile=license.txt
 UninstallDisplayIcon={app}\cowbar.exe
 CloseApplications=yes
 RestartApplications=no
+; .cowtheme files open with cowbar (installs the theme).
+ChangesAssociations=yes
 
 [Files]
 Source: "..\target\release\cowbar.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -48,6 +50,16 @@ Name: "{group}\Uninstall cowbar"; Filename: "{uninstallexe}"
 ; per-user HKCU entry would only cover whoever happened to install it).
 Root: HKLM; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; \
     ValueName: "cowbar"; ValueData: """{app}\cowbar.exe"""; Flags: uninsdeletevalue
+; Double-clicking a .cowtheme file (from the theme gallery, a chat, ...) installs it and switches
+; to it. HKA is HKLM here, since Setup runs elevated.
+Root: HKA; Subkey: "Software\Classes\.cowtheme"; ValueType: string; ValueName: ""; \
+    ValueData: "cowbar.theme"; Flags: uninsdeletevalue
+Root: HKA; Subkey: "Software\Classes\cowbar.theme"; ValueType: string; ValueName: ""; \
+    ValueData: "cowbar theme"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\cowbar.theme\DefaultIcon"; ValueType: string; \
+    ValueName: ""; ValueData: "{app}\cowbar.exe,0"
+Root: HKA; Subkey: "Software\Classes\cowbar.theme\shell\open\command"; ValueType: string; \
+    ValueName: ""; ValueData: """{app}\cowbar.exe"" --install-theme ""%1"""
 ; Open-Shell must open NOTHING: that is what keeps Windows 11's own Start menu from appearing,
 ; and cowbar's keyboard hook then owns the Win key. 0 = Nothing, 1 = Open-Shell's own menu,
 ; 2 = Windows' Start (from Open-Shell's SettingsUI.cpp radio order).

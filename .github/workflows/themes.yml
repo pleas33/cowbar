@@ -1,0 +1,95 @@
+name: themes
+
+# The theme gallery (GitHub Pages). Anyone shares a theme with the "Share a theme" issue form; a
+# maintainer reviews it and adds the `theme-approved` label, which commits it to themes/ and
+# redeploys the site. Any push that touches themes/ or site/ redeploys too.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "themes/**"
+      - "site/**"
+      - ".github/scripts/themes.py"
+      - ".github/workflows/themes.yml"
+  issues:
+    types: [labeled]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: themes
+  cancel-in-progress: false
+
+jobs:
+  accept:
+    if: github.event_name == 'issues' && github.event.label.name == 'theme-approved'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Validate and add the theme
+        id: add
+        # Issue text only ever reaches the script through env vars, never the shell.
+        env:
+          BODY: ${{ github.event.issue.body }}
+          SUBMITTER: ${{ github.event.issue.user.login }}
+        run: python .github/scripts/themes.py accept
+      - name: Commit
+        env:
+          ID: ${{ steps.add.outputs.id }}
+          NUM: ${{ github.event.issue.number }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add themes
+          git commit -m "themes: add $ID (#$NUM)"
+          git push
+      - name: Close the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ID: ${{ steps.add.outputs.id }}
+          NUM: ${{ github.event.issue.number }}
+        run: >
+          gh issue close "$NUM" --repo "$GITHUB_REPOSITORY"
+          --comment "Added to the gallery: https://pleas33.github.io/cowbar/#$ID (it can take a minute to appear). Thanks!"
+      - name: Explain a rejection
+        if: failure() && steps.add.outputs.error != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ERR: ${{ steps.add.outputs.error }}
+          NUM: ${{ github.event.issue.number }}
+        run: >
+          gh issue comment "$NUM" --repo "$GITHUB_REPOSITORY"
+          --body "Couldn't add this theme: $ERR. Edit the issue to fix it, then remove and re-add the label."
+
+  deploy:
+    needs: accept
+    # Runs after an accepted theme, or on its own for pushes and manual runs.
+    if: >
+      always() && (needs.accept.result == 'success' ||
+      (needs.accept.result == 'skipped' && github.event_name != 'issues'))
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.pages.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python .github/scripts/themes.py build
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+      - id: pages
+        uses: actions/deploy-pages@v4

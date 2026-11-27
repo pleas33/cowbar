@@ -134,3 +134,328 @@ pub fn parse_hex(s: &str) -> Result<Color32, String> {
         .map(c)
         .map_err(|_| format!("'{s}' is not a color (use #rrggbb)"))
 }
+
+pub fn hex(col: Color32) -> String {
+    format!("#{:02x}{:02x}{:02x}", col.r(), col.g(), col.b())
+}
+
+/// Every palette slot, in the order the editor and theme files list them, with what it colors.
+pub const FIELDS: [(&str, &str); 12] = [
+    ("base", "bar background"),
+    ("surface0", "pill background"),
+    ("surface1", "borders"),
+    ("text", "text"),
+    ("subtext", "dim text"),
+    ("accent", "launcher, selection"),
+    ("pink", "clock"),
+    ("red", "errors, close"),
+    ("yellow", "RAM"),
+    ("green", "CPU"),
+    ("teal", "volume"),
+    ("lavender", "extra"),
+];
+
+impl Palette {
+    pub fn slot_mut(&mut self, field: &str) -> Option<&mut Color32> {
+        Some(match field {
+            "base" => &mut self.base,
+            "surface0" => &mut self.surface0,
+            "surface1" => &mut self.surface1,
+            "text" => &mut self.text,
+            "subtext" => &mut self.subtext,
+            "accent" => &mut self.accent,
+            "pink" => &mut self.pink,
+            "red" => &mut self.red,
+            "yellow" => &mut self.yellow,
+            "green" => &mut self.green,
+            "teal" => &mut self.teal,
+            "lavender" => &mut self.lavender,
+            _ => return None,
+        })
+    }
+
+    pub fn slot(&self, field: &str) -> Option<Color32> {
+        let mut p = *self;
+        p.slot_mut(field).map(|c| *c)
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// User themes: `.cowtheme` files (TOML) in %APPDATA%\cowbar\themes. The file name without the
+// extension is the theme's id, which is what `theme = "..."` in config.toml refers to.
+
+pub const EXT: &str = "cowtheme";
+/// Theme files are a few hundred bytes; anything far bigger is not a theme.
+const MAX_FILE: u64 = 64 * 1024;
+
+#[derive(Clone)]
+pub struct UserTheme {
+    pub id: String,
+    pub name: String,
+    pub author: String,
+    pub pal: Palette,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ThemeFile {
+    name: String,
+    #[serde(default)]
+    author: String,
+    /// Stock theme that fills in any color the file leaves out.
+    #[serde(default)]
+    based_on: Option<String>,
+    #[serde(default)]
+    colors: std::collections::BTreeMap<String, String>,
+}
+
+pub fn themes_dir() -> std::path::PathBuf {
+    crate::config::path()
+        .parent()
+        .map(|p| p.join("themes"))
+        .unwrap_or_else(|| std::path::PathBuf::from("themes"))
+}
+
+/// Parse the text of a theme file into (name, author, palette).
+pub fn parse_theme(text: &str) -> Result<(String, String, Palette), String> {
+    let f: ThemeFile = toml::from_str(text).map_err(|e| {
+        let s = e.to_string();
+        s.lines()
+            .rfind(|l| !l.trim().is_empty())
+            .unwrap_or("not a theme file")
+            .trim()
+            .to_string()
+    })?;
+    let name = f.name.trim().to_string();
+    if name.is_empty() {
+        return Err("the theme has no name".into());
+    }
+    if name.chars().count() > 40 {
+        return Err("the theme name is longer than 40 characters".into());
+    }
+    if name.chars().any(char::is_control) {
+        return Err("the theme name has control characters in it".into());
+    }
+    let base_name = f.based_on.as_deref().unwrap_or("catppuccin-mocha");
+    let mut pal = preset(base_name).ok_or_else(|| {
+        format!(
+            "based_on: unknown stock theme '{base_name}' (try: {})",
+            PRESETS.join(", ")
+        )
+    })?;
+    for (k, v) in &f.colors {
+        let slot = pal
+            .slot_mut(k)
+            .ok_or_else(|| format!("colors.{k}: not a color slot"))?;
+        *slot = parse_hex(v).map_err(|e| format!("colors.{k}: {e}"))?;
+    }
+    let author: String = f
+        .author
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(40)
+        .collect();
+    Ok((name, author, pal))
+}
+
+/// The text of a theme file. Every color is written out, so the file stands on its own.
+pub fn theme_text(name: &str, author: &str, pal: &Palette) -> String {
+    let q = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
+    let mut s = String::from(
+        "# cowbar theme. Double-click this file to install it, or drop it on the bar.\n",
+    );
+    s.push_str(&format!("name = \"{}\"\n", q(name)));
+    if !author.is_empty() {
+        s.push_str(&format!("author = \"{}\"\n", q(author)));
+    }
+    s.push_str("\n[colors]\n");
+    for (field, what) in FIELDS {
+        let col = pal.slot(field).unwrap_or(Color32::BLACK);
+        s.push_str(&format!("{field:<9}= \"{}\"   # {what}\n", hex(col)));
+    }
+    s
+}
+
+/// A file-name-safe id from a theme name: "My Cool Theme!" -> "my-cool-theme".
+pub fn slug(name: &str) -> String {
+    let mut out = String::new();
+    for ch in name.trim().to_lowercase().chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch);
+        } else if !out.ends_with('-') && !out.is_empty() {
+            out.push('-');
+        }
+    }
+    let out: String = out.chars().take(40).collect();
+    let out = out.trim_end_matches('-');
+    if out.is_empty() {
+        "theme".into()
+    } else {
+        out.to_string()
+    }
+}
+
+/// Every readable theme in the themes folder, sorted by name. Broken files are skipped.
+pub fn user_themes() -> Vec<UserTheme> {
+    let Ok(rd) = std::fs::read_dir(themes_dir()) else {
+        return Vec::new();
+    };
+    let mut v: Vec<UserTheme> = rd
+        .flatten()
+        .filter_map(|e| {
+            let p = e.path();
+            if p.extension().and_then(|x| x.to_str()) != Some(EXT) {
+                return None;
+            }
+            if e.metadata().ok()?.len() > MAX_FILE {
+                return None;
+            }
+            let id = p.file_stem()?.to_str()?.to_string();
+            let (name, author, pal) = parse_theme(&std::fs::read_to_string(&p).ok()?).ok()?;
+            Some(UserTheme {
+                id,
+                name,
+                author,
+                pal,
+            })
+        })
+        .collect();
+    v.sort_by_key(|t| t.name.to_lowercase());
+    v
+}
+
+pub fn is_stock(id: &str) -> bool {
+    PRESETS.contains(&id)
+}
+
+/// A stock theme, or a user theme by id.
+pub fn lookup(id: &str) -> Result<Palette, String> {
+    if let Some(p) = preset(id) {
+        return Ok(p);
+    }
+    let path = themes_dir().join(format!("{id}.{EXT}"));
+    if !path.exists() {
+        return Err(format!(
+            "unknown theme '{id}' (stock: {}; or a file in {})",
+            PRESETS.join(", "),
+            themes_dir().display()
+        ));
+    }
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("theme '{id}': {e}"))?;
+    parse_theme(&text)
+        .map(|(_, _, p)| p)
+        .map_err(|e| format!("theme file {id}.{EXT}: {e}"))
+}
+
+fn free_id(base: &str) -> String {
+    let dir = themes_dir();
+    let taken = |id: &str| is_stock(id) || dir.join(format!("{id}.{EXT}")).exists();
+    if !taken(base) {
+        return base.to_string();
+    }
+    (2..)
+        .map(|n| format!("{base}-{n}"))
+        .find(|id| !taken(id))
+        .unwrap()
+}
+
+/// Write a theme. `id` = Some overwrites that user theme; None makes a new file. Returns the id.
+pub fn save_user(id: Option<&str>, name: &str, author: &str, pal: &Palette) -> Result<String, String> {
+    let dir = themes_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| format!("can't create {}: {e}", dir.display()))?;
+    let id = match id {
+        Some(id) if !is_stock(id) => id.to_string(),
+        _ => free_id(&slug(name)),
+    };
+    let path = dir.join(format!("{id}.{EXT}"));
+    std::fs::write(&path, theme_text(name, author, pal))
+        .map_err(|e| format!("can't write {}: {e}", path.display()))?;
+    Ok(id)
+}
+
+pub fn delete_user(id: &str) -> Result<(), String> {
+    if is_stock(id) {
+        return Err("stock themes can't be deleted".into());
+    }
+    std::fs::remove_file(themes_dir().join(format!("{id}.{EXT}")))
+        .map_err(|e| format!("can't delete theme: {e}"))
+}
+
+/// Install theme text (from a file or a paste). An identical theme already installed is reused.
+/// Returns (id, name).
+pub fn install_text(text: &str) -> Result<(String, String), String> {
+    let (name, author, pal) = parse_theme(text)?;
+    let clean = theme_text(&name, &author, &pal);
+    let base = slug(&name);
+    if let Ok(existing) = std::fs::read_to_string(themes_dir().join(format!("{base}.{EXT}")))
+        && existing == clean
+    {
+        return Ok((base, name));
+    }
+    let id = save_user(None, &name, &author, &pal)?;
+    Ok((id, name))
+}
+
+pub fn install_file(path: &std::path::Path) -> Result<(String, String), String> {
+    let meta = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if meta.len() > MAX_FILE {
+        return Err(format!("{} is too big to be a theme", path.display()));
+    }
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    install_text(&text).map_err(|e| {
+        let file = path.file_name().map(|f| f.to_string_lossy()).unwrap_or_default();
+        format!("{file}: {e}")
+    })
+}
+
+/// (name, author, palette) for a stock or user theme id.
+pub fn describe(id: &str) -> Option<(String, String, Palette)> {
+    if let Some(p) = preset(id) {
+        return Some((id.to_string(), String::new(), p));
+    }
+    let text = std::fs::read_to_string(themes_dir().join(format!("{id}.{EXT}"))).ok()?;
+    parse_theme(&text).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn theme_text_round_trips() {
+        let p = preset("nord").unwrap();
+        let text = theme_text("My \"Nord\"", "me", &p);
+        let (name, author, back) = parse_theme(&text).unwrap();
+        assert_eq!(name, "My \"Nord\"");
+        assert_eq!(author, "me");
+        for (f, _) in FIELDS {
+            assert_eq!(p.slot(f), back.slot(f), "{f}");
+        }
+    }
+
+    #[test]
+    fn missing_colors_come_from_based_on() {
+        let (_, _, p) =
+            parse_theme("name = \"x\"\nbased_on = \"gruvbox\"\n[colors]\nbase = \"#000000\"\n")
+                .unwrap();
+        assert_eq!(p.base, c(0x000000));
+        assert_eq!(p.text, preset("gruvbox").unwrap().text);
+    }
+
+    #[test]
+    fn bad_files_are_rejected() {
+        assert!(parse_theme("name = \"\"").is_err());
+        assert!(parse_theme("name = \"x\"\n[colors]\nbase = \"red\"").is_err());
+        assert!(parse_theme("name = \"x\"\n[colors]\nnope = \"#000000\"").is_err());
+        assert!(parse_theme("name = \"x\"\nevil = 1").is_err());
+    }
+
+    #[test]
+    fn slugs_are_file_safe() {
+        assert_eq!(slug("My Cool Theme!"), "my-cool-theme");
+        assert_eq!(slug("../../etc"), "etc");
+        assert_eq!(slug("???"), "theme");
+        assert_eq!(slug("  Ünïcode  dusk "), "n-code-dusk");
+    }
+}

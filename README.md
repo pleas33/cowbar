@@ -21,13 +21,15 @@ modules.
   and an arrow to pick the audio output device; the `VOL` pill opens the same picker
 - **Desktops**: `1 2 +` pills to switch, add and close virtual desktops
 - **Show desktop** strip at the far top-right of the bar, like the one on the Windows taskbar
-- **Right-click the bar** anywhere empty for Task Manager, the config and Quit
+- **Right-click the bar** anywhere for Themes, Task Manager, the config and Quit
 - **Launcher menu**: searchable apps (Start Menu shortcuts and Steam games) *and* Windows settings
-  ("mouse", "bluetooth", "wallpaper" ...), pins, theme picker and power buttons
+  ("mouse", "bluetooth", "wallpaper" ...), pins and power buttons
 - **Hides behind full-screen apps** (games, F11 video), per monitor
 - **Hot-reloading `config.toml`**: a bad config keeps the last good one and shows a red pill
 - **Script modules**: show the output of any command as a pill
-- **Themes**: catppuccin-mocha, catppuccin-latte, gruvbox, nord, tokyo-night, plus per-colour overrides
+- **Themes**: right-click the bar → *Themes...* to pick one (hover previews it on the bar), make
+  your own with a live-preview editor, and share them as `.cowtheme` files. Stock: catppuccin-mocha,
+  catppuccin-latte, gruvbox, nord, tokyo-night. More in the [theme gallery](https://pleas33.github.io/cowbar/)
 - **Hang report**: if the bar's UI ever stops responding for 5 seconds it writes
   `%APPDATA%\cowbar\hang-<time>.txt` with the call stack, so a freeze can be diagnosed
 
@@ -92,6 +94,38 @@ exec = "curl -s wttr.in?format=3"
 interval = "10m"
 on_click = "start https://wttr.in"
 ```
+
+## Themes
+
+Right-click anywhere on the bar and choose *Themes...*:
+
+- **Use one**: click it. Hovering a theme previews it on the bar first.
+- **Make one**: *+ new* (starts from your current colors) or *edit* on any theme. Pick each of the
+  12 colors with the picker or type a hex code; the bar shows your changes as you go.
+- **Share one**: *save* writes a `.cowtheme` file, *copy* puts it on the clipboard as text.
+- **Install one**: double-click a `.cowtheme` file, drop it on the bar or the Themes panel, or use
+  *import*. `cowbar.exe --install-theme file.cowtheme` does the same from a script.
+
+Your themes are plain TOML in `%APPDATA%\cowbar\themes`; `theme = "<file name>"` in the config
+selects one. A theme file can set `based_on = "nord"` and list only the colors it changes.
+
+```toml
+name = "dusk"
+author = "you"
+
+[colors]
+base     = "#1a1b26"
+accent   = "#ff9e64"
+# ... base, surface0, surface1, text, subtext, accent, pink, red, yellow, green, teal, lavender
+```
+
+### Theme gallery
+
+[pleas33.github.io/cowbar](https://pleas33.github.io/cowbar/) lists every theme in this repo's
+`themes/` folder. To add yours, open a
+[Share a theme](https://github.com/pleas33/cowbar/issues/new?template=theme.yml) issue and paste
+the theme. Once a maintainer labels it `theme-approved`, the `themes` workflow validates it,
+commits it to `themes/` and republishes the site.
 
 ## Notes and known limits
 

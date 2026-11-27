@@ -53,8 +53,8 @@ impl Welcome {
                 );
                 c.add_space(10.0);
                 for line in [
-                    "click the cowbar button: apps, themes, power",
-                    "right-click it: edit config.toml",
+                    "click the cowbar button: apps, settings, power",
+                    "right-click the bar: themes, edit config.toml",
                     "win+space: menu    win+1..9: focus app N",
                     "win+ctrl+t: new desktop    win+ctrl+1..9: go to desktop",
                     "changes apply as soon as you save the file",

@@ -1,0 +1,17 @@
+# cowbar theme. Double-click this file to install it, or drop it on the bar.
+name = "tokyo-night"
+author = "cowbar"
+
+[colors]
+base     = "#1a1b26"   # bar background
+surface0 = "#24283b"   # pill background
+surface1 = "#414868"   # borders
+text     = "#c0caf5"   # text
+subtext  = "#a9b1d6"   # dim text
+accent   = "#7aa2f7"   # launcher, selection
+pink     = "#bb9af7"   # clock
+red      = "#f7768e"   # errors, close
+yellow   = "#e0af68"   # RAM
+green    = "#9ece6a"   # CPU
+teal     = "#73daca"   # volume
+lavender = "#7dcfff"   # extra

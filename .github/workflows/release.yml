@@ -25,6 +25,16 @@ jobs:
       - name: Build
         run: cargo build --release
 
+      - name: Check the C runtime is linked statically
+        shell: pwsh
+        run: |
+          # A fresh Windows has no VC++ Redistributable; cowbar must not import its DLLs.
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          $dumpbin = Get-ChildItem "$vs\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" | Select-Object -First 1
+          $deps = & $dumpbin.FullName /nologo /dependents target/release/cowbar.exe
+          $bad = $deps | Where-Object { $_ -match '(?i)\b(vcruntime|msvcp)\d+' }
+          if ($bad) { throw "cowbar.exe needs the VC++ runtime ($($bad -join ', ')); is .cargo/config.toml crt-static missing?" }
+
       - name: Test
         run: cargo test --release
 

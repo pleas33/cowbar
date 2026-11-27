@@ -11,7 +11,9 @@ pub const DEFAULT_TOML: &str = r##"# cowbar config. Save the file and the bar up
 # If something is wrong, the bar keeps your last good settings and shows a red
 # "config error" pill. Hover it for details, click it to open this file.
 
-# Color theme: catppuccin-mocha | catppuccin-latte | gruvbox | nord | tokyo-night
+# Color theme. Easiest: right-click the bar and pick "Themes" to choose, make or share one.
+# Stock: catppuccin-mocha | catppuccin-latte | gruvbox | nord | tokyo-night
+# Your own themes are .cowtheme files in %APPDATA%\cowbar\themes; use the file name here.
 theme = "catppuccin-mocha"
 
 [bar]
@@ -427,13 +429,7 @@ pub fn set_theme(name: &str) -> Result<(), String> {
 }
 
 fn resolve(cfg: &Config) -> Result<Palette, String> {
-    let mut p = theme::preset(&cfg.theme).ok_or_else(|| {
-        format!(
-            "unknown theme '{}' (try: {})",
-            cfg.theme,
-            theme::PRESETS.join(", ")
-        )
-    })?;
+    let mut p = theme::lookup(&cfg.theme)?;
     macro_rules! ov {
         ($($f:ident),*) => {$(
             if let Some(s) = &cfg.colors.$f {

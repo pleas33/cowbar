@@ -16,6 +16,7 @@ mod scripts;
 mod startup;
 mod tasks;
 mod theme;
+mod themes;
 mod volume;
 mod startguard;
 mod volpop;
@@ -71,6 +72,9 @@ struct Cowbar {
     scripts: scripts::Scripts,
     welcome: welcome::Welcome,
     ctx_menu: popup::ContextMenu,
+    themes: themes::Themes,
+    /// Text color the egui style currently overrides with (changes while a theme is previewed).
+    styled_text: Color32,
     picker: picker::OutputPicker,
     volpop: volpop::VolumePopup,
     /// An error from the audio worker, shown in the red config pill on the next frame.
@@ -120,6 +124,33 @@ fn show_properties(path: &std::path::Path) {
     };
     unsafe {
         let _ = ShellExecuteExW(&mut info);
+    }
+}
+
+fn install_theme_cli(path: &str) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        MB_ICONERROR, MB_ICONINFORMATION, MB_OK, MessageBoxW,
+    };
+    use windows::core::HSTRING;
+    let (msg, err) = match theme::install_file(std::path::Path::new(path)) {
+        Ok((id, name)) => {
+            // First run: create config.toml so there is a file to switch the theme in.
+            if !config::path().exists() {
+                let _ = config::load();
+            }
+            match config::set_theme(&id) {
+                Ok(()) => (format!("Installed the theme \"{name}\" and switched to it."), false),
+                Err(e) => (
+                    format!("Installed the theme \"{name}\", but couldn't switch to it:\n\n{e}"),
+                    true,
+                ),
+            }
+        }
+        Err(e) => (format!("Couldn't install this theme:\n\n{e}"), true),
+    };
+    let icon = if err { MB_ICONERROR } else { MB_ICONINFORMATION };
+    unsafe {
+        let _ = MessageBoxW(None, &HSTRING::from(msg), &HSTRING::from("cowbar"), MB_OK | icon);
     }
 }
 
@@ -181,6 +212,8 @@ impl Cowbar {
             scripts: scripts::Scripts::default(),
             welcome: welcome::Welcome { open: first_run },
             ctx_menu: popup::ContextMenu::default(),
+            themes: themes::Themes::default(),
+            styled_text: Color32::TRANSPARENT,
             picker: picker::OutputPicker::default(),
             volpop: volpop::VolumePopup::default(),
             audio_errors: std::sync::Arc::new(std::sync::Mutex::new(None)),
@@ -310,6 +343,7 @@ impl Cowbar {
             self.applied_font = Some(want);
         }
         let text = self.loaded.pal.text;
+        self.styled_text = text;
         let size = self.loaded.cfg.bar.font_size;
         ctx.all_styles_mut(|style| {
             style.visuals.override_text_color = Some(text);
@@ -1214,8 +1248,22 @@ impl eframe::App for Cowbar {
         self.check_config(&ctx);
         ctx.request_repaint_after(Duration::from_millis(500));
 
-        let pal = self.loaded.pal;
+        // A theme being hovered or edited in the themes panel previews on the bar.
+        let pal = self.themes.preview().unwrap_or(self.loaded.pal);
+        if pal.text != self.styled_text {
+            ctx.all_styles_mut(|s| s.visuals.override_text_color = Some(pal.text));
+            self.styled_text = pal.text;
+        }
         let cfg = self.loaded.cfg.clone();
+
+        // A .cowtheme file dropped on the bar installs and switches to it.
+        let dropped = ctx.input(|i| i.raw.dropped_files.clone());
+        if !dropped.is_empty()
+            && let Some(id) = self.themes.install_dropped(&dropped)
+            && let Err(e) = config::set_theme(&id)
+        {
+            self.cfg_error = Some(e);
+        }
 
         // The primary monitor's bar is this window; every other monitor gets its own window.
         self.draw_bar(ui, 0, pal, &cfg);
@@ -1253,12 +1301,14 @@ impl eframe::App for Cowbar {
         let ppp = ctx.pixels_per_point();
         let primary_h = self.bar_h_px(self.mons[0]);
         let menu_h = self.bar_h_px(self.menu.mon);
-        let picked = self.menu.show(&ctx, menu_h, &pal, &cfg.theme);
+        self.menu.show(&ctx, menu_h, &pal);
         startguard::set_menu_open(self.menu.open);
-        if let Some(name) = picked
-            && let Err(e) = config::set_theme(name) {
-                self.cfg_error = Some(e);
-            }
+        let real_pal = self.loaded.pal;
+        if let Some(id) = self.themes.show(&ctx, &real_pal, &cfg.theme)
+            && let Err(e) = config::set_theme(&id)
+        {
+            self.cfg_error = Some(e);
+        }
         if let Some(yes) = self.welcome.show(&ctx, primary_h, &pal)
             && let Err(e) = startup::set(yes) {
                 self.cfg_error = Some(e);
@@ -1358,6 +1408,10 @@ impl eframe::App for Cowbar {
                     }
                 }
                 popup::Action::EditConfig => open_config(),
+                popup::Action::Themes => {
+                    let (x, y, m) = self.ctx_menu.anchor();
+                    self.themes.open_at(x, y, m);
+                }
                 popup::Action::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             }
         }
@@ -1374,6 +1428,18 @@ fn main() -> eframe::Result<()> {
         ) {
             appbar::run_watchdog(pid, state);
         }
+        return Ok(());
+    }
+    // `cowbar --install-theme <file>` (what double-clicking a .cowtheme runs), or a theme file
+    // dropped onto cowbar.exe: install it, switch to it, say so, and exit. A running bar picks the
+    // change up from config.toml on its own.
+    let theme_arg = match args.get(1).map(String::as_str) {
+        Some("--install-theme") => args.get(2).cloned(),
+        Some(a) if a.to_lowercase().ends_with(&format!(".{}", theme::EXT)) => Some(a.to_string()),
+        _ => None,
+    };
+    if let Some(path) = theme_arg {
+        install_theme_cli(&path);
         return Ok(());
     }
 

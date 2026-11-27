@@ -1,5 +1,5 @@
 //! cowbar start menu: searchable launcher for apps and Windows settings, with pins,
-//! theme picker and power actions, shown as a popup under the bar.
+//! and power actions, shown as a popup under the bar.
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 
@@ -726,10 +726,9 @@ impl Menu {
         ctx: &egui::Context,
         bar_height: i32,
         pal: &Palette,
-        current_theme: &str,
-    ) -> Option<&'static str> {
+    ) {
         if !self.open {
-            return None;
+            return;
         }
         let s = self.mon.scale;
         let x_px = self.mon.left + (6.0 * s) as i32;
@@ -753,7 +752,6 @@ impl Menu {
         }
         let mut to_launch: Option<Kind> = None;
         let mut act: Option<&'static str> = None;
-        let mut pick_theme: Option<&'static str> = None;
         let mut toggle_pin: Option<String> = None;
 
         ctx.show_viewport_immediate(ViewportId::from_hash_of("cowbar-menu"), builder, |ui, _| {
@@ -908,7 +906,7 @@ impl Menu {
             ui.add_space(8.0);
 
             // Results.
-            let list_h = inner.height() - 144.0;
+            let list_h = inner.height() - 108.0;
             egui::ScrollArea::vertical()
                 .max_height(list_h)
                 .min_scrolled_height(list_h)
@@ -1005,63 +1003,7 @@ impl Menu {
                     }
                 });
 
-            // Theme row, then power row, both pinned to the bottom.
-            let theme_rect = egui::Rect::from_min_max(
-                egui::pos2(inner.left(), inner.bottom() - 34.0 - 36.0),
-                egui::pos2(inner.right(), inner.bottom() - 34.0 - 8.0),
-            );
-            let mut trow = ui.new_child(
-                egui::UiBuilder::new()
-                    .max_rect(theme_rect)
-                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
-            );
-            let tw = (theme_rect.width() - 4.0 * 6.0) / 5.0;
-            for name in crate::theme::PRESETS {
-                let Some(p) = crate::theme::preset(name) else {
-                    continue;
-                };
-                let current = *name == current_theme;
-                let (rc, resp) = trow.allocate_exact_size(egui::vec2(tw, 26.0), Sense::click());
-                trow.painter().rect_filled(rc, 3.0, p.base);
-                let ring = if current {
-                    p.accent
-                } else if resp.hovered() {
-                    p.subtext
-                } else {
-                    p.surface1
-                };
-                trow.painter().rect_stroke(
-                    rc,
-                    3.0,
-                    egui::Stroke::new(if current { 2.0 } else { 1.0 }, ring),
-                    egui::StrokeKind::Inside,
-                );
-                // Three color dots as a preview.
-                for (k, col) in [p.accent, p.green, p.yellow].into_iter().enumerate() {
-                    trow.painter().circle_filled(
-                        egui::pos2(rc.left() + 10.0 + k as f32 * 9.0, rc.center().y),
-                        3.0,
-                        col,
-                    );
-                }
-                let short = name.split('-').next_back().unwrap_or(name);
-                trow.painter().text(
-                    egui::pos2(rc.right() - 6.0, rc.center().y),
-                    Align2::RIGHT_CENTER,
-                    short,
-                    FontId::monospace(10.0),
-                    p.text,
-                );
-                if resp
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .on_hover_text(*name)
-                    .clicked()
-                {
-                    pick_theme = Some(name);
-                }
-            }
-
-            // Power row pinned to the bottom.
+            // Power row pinned to the bottom. (Themes live in the bar's right-click menu.)
             let row_rect = egui::Rect::from_min_max(
                 egui::pos2(inner.left(), inner.bottom() - 34.0),
                 inner.right_bottom(),
@@ -1138,7 +1080,6 @@ impl Menu {
             self.open = false;
             self.closed_at = Some(std::time::Instant::now());
         }
-        pick_theme
     }
 }
 

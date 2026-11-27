@@ -1,0 +1,17 @@
+# cowbar theme. Double-click this file to install it, or drop it on the bar.
+name = "catppuccin-mocha"
+author = "cowbar"
+
+[colors]
+base     = "#1e1e2e"   # bar background
+surface0 = "#313244"   # pill background
+surface1 = "#45475a"   # borders
+text     = "#cdd6f4"   # text
+subtext  = "#a6adc8"   # dim text
+accent   = "#cba6f7"   # launcher, selection
+pink     = "#f5c2e7"   # clock
+red      = "#f38ba8"   # errors, close
+yellow   = "#f9e2af"   # RAM
+green    = "#a6e3a1"   # CPU
+teal     = "#94e2d5"   # volume
+lavender = "#b4befe"   # extra
