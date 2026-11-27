@@ -289,6 +289,8 @@ pub fn find_window(title: &str) -> Option<HWND> {
 pub struct AppBarGuard {
     hwnd: HWND,
     rc: RECT,
+    /// cowbar set this monitor's work area itself (see `keep_work_area`): put it back on drop.
+    work_set: bool,
 }
 
 impl AppBarGuard {
@@ -332,6 +334,7 @@ impl AppBarGuard {
         Self {
             hwnd,
             rc: RECT::default(),
+            work_set: false,
         }
     }
 
@@ -340,11 +343,13 @@ impl AppBarGuard {
         self.rc = place(self.hwnd, mon, height);
     }
 
-    /// Re-apply the docked rectangle if something (eframe/winit) moved the window.
-    pub fn ensure_position(&self) {
+    /// Re-apply the docked rectangle if something (eframe/winit) moved the window, and make sure
+    /// the monitor's work area leaves room for the bar.
+    pub fn ensure_position(&mut self) {
         if self.rc.right <= self.rc.left {
             return; // not placed yet
         }
+        self.keep_work_area();
         unsafe {
             let mut cur = RECT::default();
             if GetWindowRect(self.hwnd, &mut cur).is_err() {
@@ -376,10 +381,78 @@ impl AppBarGuard {
     }
 }
 
+impl AppBarGuard {
+    /// Windows is meant to shrink the monitor's work area for a registered AppBar, but on
+    /// secondary monitors it often doesn't (notably with the taskbar hidden): maximized windows
+    /// then cover the bar, and look full-screen to cowbar. So check the work area and, when it
+    /// starts above the bar's bottom edge, set it ourselves. Explorer can reset it later (display
+    /// changes, restarts): this runs every frame and only acts when it's wrong.
+    fn keep_work_area(&mut self) {
+        use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromRect};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            SPI_SETWORKAREA, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
+        };
+        unsafe {
+            let hmon = MonitorFromRect(&self.rc, MONITOR_DEFAULTTONEAREST);
+            let mut mi = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if !GetMonitorInfoW(hmon, &mut mi).as_bool() {
+                return;
+            }
+            if mi.rcWork.top >= self.rc.bottom {
+                return;
+            }
+            let mut work = mi.rcWork;
+            work.top = self.rc.bottom;
+            // No SPIF_SENDCHANGE: broadcasting the change makes Explorer recompute work areas,
+            // which wipes this one again, a loop. New and re-maximized windows read it anyway.
+            if SystemParametersInfoW(
+                SPI_SETWORKAREA,
+                0,
+                Some(&mut work as *mut RECT as *mut std::ffi::c_void),
+                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+            )
+            .is_ok()
+            {
+                self.work_set = true;
+                if std::env::var_os("COWBAR_DEBUG").is_some() {
+                    eprintln!("cowbar: set work area top to {} on monitor at {}", work.top, mi.rcMonitor.left);
+                }
+            }
+        }
+    }
+}
+
 impl Drop for AppBarGuard {
     fn drop(&mut self) {
         unsafe {
             SHAppBarMessage(ABM_REMOVE, &mut data(self.hwnd));
+        }
+        if self.work_set {
+            // Give the space back: the work area's top goes back to the monitor's top.
+            use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromRect};
+            use windows::Win32::UI::WindowsAndMessaging::{
+                SPI_SETWORKAREA, SPIF_SENDCHANGE, SystemParametersInfoW,
+            };
+            unsafe {
+                let hmon = MonitorFromRect(&self.rc, MONITOR_DEFAULTTONEAREST);
+                let mut mi = MONITORINFO {
+                    cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                    ..Default::default()
+                };
+                if GetMonitorInfoW(hmon, &mut mi).as_bool() && mi.rcWork.top == self.rc.bottom {
+                    let mut work = mi.rcWork;
+                    work.top = mi.rcMonitor.top;
+                    let _ = SystemParametersInfoW(
+                        SPI_SETWORKAREA,
+                        0,
+                        Some(&mut work as *mut RECT as *mut std::ffi::c_void),
+                        SPIF_SENDCHANGE,
+                    );
+                }
+            }
         }
     }
 }
