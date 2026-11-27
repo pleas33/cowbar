@@ -1,4 +1,4 @@
-﻿//! Win32 AppBar docking (one bar per monitor) and handling of the native taskbar.
+//! Win32 AppBar docking (one bar per monitor) and handling of the native taskbar.
 
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 

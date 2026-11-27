@@ -68,6 +68,7 @@ enabled = true
 [battery]                      # only shown on machines with a battery
 enabled = true
 
+
 # Script modules: show the output of any command as a pill. Copy, uncomment, edit.
 # The first line of output is the text; extra lines become the tooltip. Or print JSON:
 #   {"text": "hi", "tooltip": "more", "color": "green"}

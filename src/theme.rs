@@ -3,6 +3,8 @@ use eframe::egui::Color32;
 
 #[derive(Clone, Copy)]
 pub struct Palette {
+    /// Shape and motion: the theme's `[style]` section.
+    pub style: Style,
     pub base: Color32,
     pub surface0: Color32,
     pub surface1: Color32,
@@ -15,6 +17,52 @@ pub struct Palette {
     pub green: Color32,
     pub teal: Color32,
     pub lavender: Color32,
+}
+
+/// The non-color part of a theme. Every field is optional in a theme file.
+#[derive(Clone, Copy, PartialEq, Debug, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Style {
+    /// Corner radius of popups, in points.
+    pub radius: f32,
+    /// Border width of popups (0 = none).
+    pub border: f32,
+    /// How long animations take, in milliseconds (0 = no animation).
+    pub anim_ms: f32,
+    /// Background opacity of popups, 0.5-1.
+    pub opacity: f32,
+    /// Soft shadow under pop-ups.
+    pub shadow: bool,
+}
+
+impl Style {
+    pub const DEFAULT: Style = Style {
+        radius: 8.0,
+        border: 1.0,
+        anim_ms: 220.0,
+        opacity: 0.97,
+        shadow: true,
+    };
+
+    /// Keep values sane whatever a theme file says.
+    pub fn clamped(mut self) -> Style {
+        self.radius = self.radius.clamp(0.0, 24.0);
+        self.border = self.border.clamp(0.0, 4.0);
+        self.anim_ms = self.anim_ms.clamp(0.0, 1500.0);
+        self.opacity = self.opacity.clamp(0.5, 1.0);
+        self
+    }
+
+    /// Animation length in seconds, for egui's animate_* helpers.
+    pub fn anim(&self) -> f32 {
+        self.anim_ms / 1000.0
+    }
+}
+
+impl Default for Style {
+    fn default() -> Self {
+        Style::DEFAULT
+    }
 }
 
 const fn c(h: u32) -> Color32 {
@@ -44,6 +92,7 @@ pub fn preset(name: &str) -> Option<Palette> {
             green: c(0xa6e3a1),
             teal: c(0x94e2d5),
             lavender: c(0xb4befe),
+            style: Style::DEFAULT,
         },
         "catppuccin-latte" => Palette {
             base: c(0xeff1f5),
@@ -58,6 +107,7 @@ pub fn preset(name: &str) -> Option<Palette> {
             green: c(0x40a02b),
             teal: c(0x179299),
             lavender: c(0x7287fd),
+            style: Style::DEFAULT,
         },
         "gruvbox" => Palette {
             base: c(0x282828),
@@ -72,6 +122,7 @@ pub fn preset(name: &str) -> Option<Palette> {
             green: c(0xb8bb26),
             teal: c(0x8ec07c),
             lavender: c(0x83a598),
+            style: Style::DEFAULT,
         },
         "nord" => Palette {
             base: c(0x2e3440),
@@ -86,6 +137,7 @@ pub fn preset(name: &str) -> Option<Palette> {
             green: c(0xa3be8c),
             teal: c(0x8fbcbb),
             lavender: c(0x81a1c1),
+            style: Style::DEFAULT,
         },
         "tokyo-night" => Palette {
             base: c(0x1a1b26),
@@ -100,6 +152,7 @@ pub fn preset(name: &str) -> Option<Palette> {
             green: c(0x9ece6a),
             teal: c(0x73daca),
             lavender: c(0x7dcfff),
+            style: Style::DEFAULT,
         },
         _ => return None,
     })
@@ -207,6 +260,8 @@ struct ThemeFile {
     based_on: Option<String>,
     #[serde(default)]
     colors: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    style: Style,
 }
 
 pub fn themes_dir() -> std::path::PathBuf {
@@ -249,6 +304,7 @@ pub fn parse_theme(text: &str) -> Result<(String, String, Palette), String> {
             .ok_or_else(|| format!("colors.{k}: not a color slot"))?;
         *slot = parse_hex(v).map_err(|e| format!("colors.{k}: {e}"))?;
     }
+    pal.style = f.style.clamped();
     let author: String = f
         .author
         .trim()
@@ -274,6 +330,11 @@ pub fn theme_text(name: &str, author: &str, pal: &Palette) -> String {
         let col = pal.slot(field).unwrap_or(Color32::BLACK);
         s.push_str(&format!("{field:<9}= \"{}\"   # {what}\n", hex(col)));
     }
+    let st = &pal.style;
+    s.push_str(&format!(
+        "\n[style]\nradius        = {}      # corners of popups\nborder        = {}      # border width, 0 = none\nanim_ms       = {}    # animation length, 0 = off\nopacity       = {}   # background opacity, 0.5-1\nshadow        = {}\n",
+        st.radius, st.border, st.anim_ms, st.opacity, st.shadow
+    ));
     s
 }
 
