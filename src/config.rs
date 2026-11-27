@@ -456,6 +456,13 @@ fn resolve(cfg: &Config) -> Result<Palette, String> {
     ov!(
         base, surface0, surface1, text, subtext, accent, pink, red, yellow, green, teal, lavender
     );
+    if std::env::var_os("COWBAR_DEBUG").is_some() {
+        let list: Vec<String> = theme::FIELDS
+            .iter()
+            .map(|(f, _)| format!("{f}={}", theme::hex(p.slot(f).unwrap_or_default())))
+            .collect();
+        eprintln!("cowbar: bar theme '{}': {}", cfg.theme, list.join(" "));
+    }
     Ok(p)
 }
 

@@ -967,8 +967,13 @@ impl Menu {
 
             // Search box, with a close button to its right.
             let close_w = 30.0;
+            // Theme colors, with whichever text color stands out most against the box.
+            let field_bg = pal.surface0;
+            let typed = crate::theme::contrasting(field_bg, &[pal.text, pal.base]);
             let te = egui::TextEdit::singleline(&mut self.query)
-                .hint_text("search apps and settings...")
+                .background_color(field_bg)
+                .text_color(typed)
+                .hint_text(egui::RichText::new("search apps and settings...").color(pal.subtext))
                 .desired_width(ui.available_width() - close_w - 6.0)
                 .margin(egui::Margin::symmetric(8, 6));
             let r = ui.add(te);

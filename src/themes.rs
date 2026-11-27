@@ -30,6 +30,10 @@ struct Editor {
     author: String,
     pal: Palette,
     hex: Vec<String>,
+    /// Picker state per slot. egui's own picker remembers its state by color value, so two
+    /// slots with the same color (accent and yellow often are) could trade state and write back
+    /// a drifted color. Each slot keeps its own here instead.
+    hsva: Vec<egui::ecolor::Hsva>,
     sel: usize,
 }
 
@@ -39,12 +43,17 @@ impl Editor {
             .iter()
             .map(|(f, _)| theme::hex(pal.slot(f).unwrap_or(Color32::BLACK)))
             .collect();
+        let hsva = theme::FIELDS
+            .iter()
+            .map(|(f, _)| egui::ecolor::Hsva::from(pal.slot(f).unwrap_or(Color32::BLACK)))
+            .collect();
         Self {
             id,
             name,
             author,
             pal,
             hex,
+            hsva,
             sel: 0,
         }
     }
@@ -451,6 +460,9 @@ impl Themes {
                         continue;
                     }
                     let text = theme::theme_text(&name, e.author.trim(), &e.pal);
+                    if std::env::var_os("COWBAR_DEBUG").is_some() {
+                        eprintln!("cowbar: saving theme:\n{text}");
+                    }
                     match act {
                         Act::EditorCopy => {
                             ctx.copy_text(text);
@@ -768,6 +780,7 @@ impl Themes {
                 && let Some(slot) = e.pal.slot_mut(field)
             {
                 *slot = parsed;
+                e.hsva[n] = egui::ecolor::Hsva::from(parsed);
             }
         }
 
@@ -786,12 +799,26 @@ impl Themes {
             egui::pos2(body.right(), body.bottom() - 58.0),
         );
         let mut pc = ui.new_child(egui::UiBuilder::new().max_rect(picker_rect));
-        pc.spacing_mut().slider_width = (picker_rect.width() - 120.0).clamp(120.0, 320.0);
-        if let Some(slot) = e.pal.slot_mut(field) {
-            let mut col = *slot;
-            if egui::color_picker::color_picker_color32(&mut pc, &mut col, egui::color_picker::Alpha::Opaque) {
-                *slot = col;
-                e.hex[e.sel] = theme::hex(col);
+        // The picker's square is slider_width tall, with three slider rows under it. Size it to
+        // the space it has: when it overflowed, its dark bottom edge lay under the save button,
+        // so the click on save also picked a near-black color right before saving. The clip
+        // rect makes sure nothing outside its box can take a click either way.
+        let rows = 3.0 * (pc.spacing().interact_size.y + pc.spacing().item_spacing.y) + 8.0;
+        pc.spacing_mut().slider_width = (picker_rect.width() - 120.0)
+            .min(picker_rect.height() - rows)
+            .clamp(60.0, 320.0);
+        pc.set_clip_rect(picker_rect.intersect(pc.clip_rect()));
+        let mut hsva = e.hsva[e.sel];
+        if egui::color_picker::color_picker_hsva_2d(&mut pc, &mut hsva, egui::color_picker::Alpha::Opaque)
+            && let Some(slot) = e.pal.slot_mut(field)
+        {
+            hsva.a = 1.0;
+            e.hsva[e.sel] = hsva;
+            let col = Color32::from(hsva);
+            *slot = col;
+            e.hex[e.sel] = theme::hex(col);
+            if std::env::var_os("COWBAR_DEBUG").is_some() {
+                eprintln!("cowbar: picker {field} h={:.3} s={:.3} v={:.3} -> {}", hsva.h, hsva.s, hsva.v, theme::hex(col));
             }
         }
 

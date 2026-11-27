@@ -188,6 +188,30 @@ pub fn parse_hex(s: &str) -> Result<Color32, String> {
         .map_err(|_| format!("'{s}' is not a color (use #rrggbb)"))
 }
 
+/// Relative luminance (WCAG), 0 = black, 1 = white.
+fn luminance(c: Color32) -> f32 {
+    let ch = |v: u8| {
+        let s = v as f32 / 255.0;
+        if s <= 0.039_28 { s / 12.92 } else { ((s + 0.055) / 1.055).powf(2.4) }
+    };
+    0.2126 * ch(c.r()) + 0.7152 * ch(c.g()) + 0.0722 * ch(c.b())
+}
+
+/// WCAG contrast ratio between two colors, 1 to 21.
+pub fn contrast(a: Color32, b: Color32) -> f32 {
+    let (x, y) = (luminance(a), luminance(b));
+    (x.max(y) + 0.05) / (x.min(y) + 0.05)
+}
+
+/// The candidate that reads best on `bg`.
+pub fn contrasting(bg: Color32, candidates: &[Color32]) -> Color32 {
+    candidates
+        .iter()
+        .copied()
+        .max_by(|a, b| contrast(*a, bg).total_cmp(&contrast(*b, bg)))
+        .unwrap_or(Color32::WHITE)
+}
+
 pub fn hex(col: Color32) -> String {
     format!("#{:02x}{:02x}{:02x}", col.r(), col.g(), col.b())
 }
@@ -518,6 +542,35 @@ pub fn describe(id: &str) -> Option<(String, String, Palette)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn picker_state_round_trips_every_theme_color_exactly() {
+        let mut pals: Vec<Palette> = PRESETS.iter().filter_map(|p| preset(p)).collect();
+        pals.extend(gallery().iter().map(|t| t.pal));
+        for p in pals {
+            for (f, _) in FIELDS {
+                let c = p.slot(f).unwrap();
+                let back = Color32::from(eframe::egui::ecolor::Hsva::from(c));
+                assert_eq!(hex(back), hex(c), "{f}");
+            }
+        }
+    }
+
+    #[test]
+    fn picker_gamma_path_keeps_colors() {
+        use eframe::egui::ecolor::{Hsva, HsvaGamma};
+        for c in [c(0xc4b550), c(0xb8a84a), c(0x3e4637), c(0xdfe5d3), c(0x8fb04a)] {
+            let g = HsvaGamma::from(Hsva::from(c));
+            let back = Color32::from(Hsva::from(g));
+            assert_eq!(hex(back), hex(c));
+            // Nudging saturation down a little ("less yellow") must not crush brightness.
+            let mut less = g;
+            less.s *= 0.8;
+            let out = Color32::from(Hsva::from(less));
+            let lum = |x: Color32| x.r() as u32 + x.g() as u32 + x.b() as u32;
+            assert!(lum(out) + 40 >= lum(c), "{} -> {}", hex(c), hex(out));
+        }
+    }
 
     #[test]
     fn every_bundled_gallery_theme_loads() {
