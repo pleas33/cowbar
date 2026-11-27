@@ -1,8 +1,11 @@
-//! Win32 AppBar docking (one bar per monitor) and handling of the native taskbar.
+﻿//! Win32 AppBar docking (one bar per monitor) and handling of the native taskbar.
 
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 
-use windows::Win32::Foundation::{HWND, LPARAM, RECT};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CallWindowProcW, GWLP_WNDPROC, WM_NCCALCSIZE, WNDPROC,
+};
 use windows::Win32::Graphics::Dwm::{
     DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DwmSetWindowAttribute,
 };
@@ -157,6 +160,8 @@ pub fn place_popup(title: &str, mon: Mon, x: i32, y: i32, w_pts: f32, h_pts: f32
         return;
     };
     unsafe {
+        // Same 1px light strip as on the bar.
+        fill_client(hwnd);
         let mut cur = RECT::default();
         if GetWindowRect(hwnd, &mut cur).is_ok()
             && cur.left == x
@@ -167,6 +172,60 @@ pub fn place_popup(title: &str, mon: Mon, x: i32, y: i32, w_pts: f32, h_pts: f32
             return;
         }
         let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), x, y, w, h, SWP_NOACTIVATE);
+    }
+}
+
+/// winit answers WM_NCCALCSIZE for undecorated windows by leaving a 1px band along the top
+/// outside the client area, which Windows paints light grey: the "white line" above the bar.
+/// Answer it ourselves so the client area is the whole window, whatever the style bits say.
+unsafe extern "system" fn no_frame_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if msg == WM_NCCALCSIZE {
+        // Leaving the proposed rect untouched makes client == window.
+        return LRESULT(0);
+    }
+    let old = OLD_PROCS
+        .lock()
+        .ok()
+        .and_then(|m| m.iter().find(|(h, _)| *h == hwnd.0 as isize).map(|(_, p)| *p))
+        .unwrap_or(0);
+    // SAFETY: `old` is the window procedure GetWindowLongPtrW returned for this very window.
+    let old: WNDPROC = unsafe { std::mem::transmute::<isize, WNDPROC>(old) };
+    unsafe { CallWindowProcW(old, hwnd, msg, wparam, lparam) }
+}
+
+/// (window, its previous window procedure). Plain GWLP_WNDPROC subclassing, not comctl32's
+/// SetWindowSubclass: without a v6 manifest Windows loads comctl32 v5, which lacks it.
+static OLD_PROCS: std::sync::Mutex<Vec<(isize, isize)>> = std::sync::Mutex::new(Vec::new());
+
+/// Make the whole window client area. Cheap to call every frame: does nothing once installed.
+pub fn fill_client(hwnd: HWND) {
+    unsafe {
+        let mine = no_frame_proc as *const () as usize as isize;
+        if GetWindowLongPtrW(hwnd, GWLP_WNDPROC) == mine {
+            return;
+        }
+        let Ok(mut map) = OLD_PROCS.lock() else { return };
+        // Record before swapping so the first message through us finds its target.
+        let prev = GetWindowLongPtrW(hwnd, GWLP_WNDPROC);
+        map.retain(|(h, _)| *h != hwnd.0 as isize);
+        map.push((hwnd.0 as isize, prev));
+        drop(map);
+        if SetWindowLongPtrW(hwnd, GWLP_WNDPROC, mine) != 0 {
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
+        }
     }
 }
 
@@ -207,6 +266,7 @@ impl AppBarGuard {
                 0,
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
             );
+            fill_client(hwnd);
             SHAppBarMessage(ABM_NEW, &mut data(hwnd));
 
             // Flush look: no Win11 rounded corners, no DWM border.

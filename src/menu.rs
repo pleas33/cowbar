@@ -18,6 +18,9 @@ enum Kind {
     Open(&'static str),
     /// A classic Control Panel item (main.cpl, powercfg.cpl, ...).
     Control(&'static str),
+    /// A built-in program started with `start`: shells with no Start Menu .lnk to find
+    /// (Windows Terminal is a Store app).
+    Exe(&'static str),
 }
 
 #[derive(Clone)]
@@ -33,7 +36,10 @@ struct Entry {
 
 impl Entry {
     fn is_setting(&self) -> bool {
-        !matches!(self.kind, Kind::App(_))
+        !self.is_app()
+    }
+    fn is_app(&self) -> bool {
+        matches!(self.kind, Kind::App(_) | Kind::Exe(_))
     }
 }
 
@@ -541,6 +547,31 @@ fn scan() -> Vec<Entry> {
             );
         }
     }
+    // Shells: Windows Terminal is a Store app with no .lnk, and Command Prompt / PowerShell
+    // shortcuts are tucked away, so list them outright.
+    let have_wt = std::env::var("LOCALAPPDATA")
+        .map(|b| Path::new(&b).join(r"Microsoft\WindowsApps\wt.exe").exists())
+        .unwrap_or(false);
+    let shells: [(&str, &'static str, &str, bool); 3] = [
+        ("Terminal", "wt.exe", "windows terminal shell console cli cmd powershell", have_wt),
+        ("Windows PowerShell", "powershell.exe", "terminal shell console cli ps", true),
+        ("Command Prompt", "cmd.exe", "terminal shell console cli cmd dos", true),
+    ];
+    // Real shortcuts win the dedup below, so the shells go in after them.
+    apps.sort_by(|a, b| a.lname.cmp(&b.lname));
+    apps.dedup_by(|a, b| a.lname == b.lname);
+    for (name, exe, kw, ok) in shells {
+        let lname = name.to_lowercase();
+        if ok && !apps.iter().any(|a| a.lname == lname) {
+            apps.push(Entry {
+                name: name.into(),
+                lname,
+                kw: kw.into(),
+                kind: Kind::Exe(exe),
+                id: format!("exe:{exe}"),
+            });
+        }
+    }
     apps.sort_by(|a, b| a.lname.cmp(&b.lname));
     apps.dedup_by(|a, b| a.lname == b.lname);
     let mut all = settings_entries();
@@ -651,6 +682,7 @@ fn launch(kind: &Kind) {
         }
         Kind::Open(target) => run("cmd.exe", &["/c", "start", "", target]),
         Kind::Control(arg) => run("control.exe", &[arg]),
+        Kind::Exe(exe) => run("cmd.exe", &["/c", "start", "", exe]),
     }
 }
 
@@ -805,7 +837,7 @@ impl Menu {
                     .collect();
                 pinned_n = h.len();
                 for (i, e) in self.entries.iter().enumerate() {
-                    if matches!(e.kind, Kind::App(_)) && !self.pins.contains(&e.id) {
+                    if e.is_app() && !self.pins.contains(&e.id) {
                         h.push(i);
                     }
                 }

@@ -1443,6 +1443,14 @@ fn main() -> eframe::Result<()> {
         return Ok(());
     }
 
+    // Graphics: DirectX 12 (which Windows can always provide, in software if need be), then
+    // OpenGL. Never Vulkan: on some drivers (seen on an AMD RX 7900 XT) every cowbar window stays
+    // blank white with it. Setting WGPU_BACKEND yourself still overrides this.
+    if std::env::var_os("WGPU_BACKEND").is_none() {
+        // SAFETY: nothing else is running yet; this is the first thing main does after args.
+        unsafe { std::env::set_var("WGPU_BACKEND", "dx12,gl") };
+    }
+
     // Safety net: restore the native taskbar even if we panic.
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
