@@ -92,8 +92,21 @@ pub fn link_target(lnk: &Path) -> Option<String> {
     (!s.is_empty()).then_some(s)
 }
 
-/// The icon Explorer shows for the shortcut (it resolves the target and any custom icon).
-pub fn icon(lnk: &Path) -> Option<IconImg> {
+/// The pin's icon. First the target exe's own icon, exactly how the bar draws running apps, so a
+/// pinned Chrome looks the same as a running Chrome. Shortcuts with no plain exe target (File
+/// Explorer, Store apps) fall back to the icon the shell shows for the shortcut itself; that call
+/// needs COM on the calling thread, so it's initialised here.
+pub fn icon(pin: &Pin) -> Option<IconImg> {
+    if let Some(exe) = &pin.exe
+        && let Some(img) = crate::tasks::icon_of_exe(exe)
+    {
+        return Some(img);
+    }
+    shell_icon(&pin.lnk)
+}
+
+fn shell_icon(lnk: &Path) -> Option<IconImg> {
+    use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
     let w: Vec<u16> = lnk
         .as_os_str()
         .to_string_lossy()
@@ -101,6 +114,8 @@ pub fn icon(lnk: &Path) -> Option<IconImg> {
         .chain(std::iter::once(0))
         .collect();
     unsafe {
+        // Harmless if COM is already initialised on this thread (returns S_FALSE / RPC_E_...).
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let mut info = SHFILEINFOW::default();
         let ok = SHGetFileInfoW(
             PCWSTR(w.as_ptr()),

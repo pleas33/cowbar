@@ -87,6 +87,18 @@ Filename: "{sys}\msiexec.exe"; Parameters: "/x {code:OpenShellProductCode} /qn";
 Type: filesandordirs; Name: "{app}"
 
 [Code]
+// Stop every running cowbar first (an older install, or a copy started from somewhere else),
+// so the new one isn't fighting a second bar over the Win key. Its watchdog puts the Windows
+// taskbar back in the meantime.
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  ResultCode: Integer;
+begin
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM cowbar.exe', '', SW_HIDE,
+    ewWaitUntilTerminated, ResultCode);
+  Sleep(1500);
+  Result := '';
+end;
 // Open-Shell registers itself as an MSI product; find its product code in the uninstall list.
 function FindOpenShellCode(var Code: String): Boolean;
 var

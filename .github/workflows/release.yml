@@ -8,6 +8,12 @@ on:
 permissions:
   contents: write
 
+env:
+  OPENSHELL_VERSION: 4.4.198
+  OPENSHELL_FILE: OpenShellSetup_4_4_198.exe
+  # SHA-256 of the official Open-Shell 4.4.198 setup, so a changed download fails the build.
+  OPENSHELL_SHA256: A4D2D4459DE55B5E962BA2A14F7BB794170511649138173DFA72949837B48C3F
+
 jobs:
   build:
     runs-on: windows-latest
@@ -15,23 +21,45 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+
       - name: Build
         run: cargo build --release
+
+      - name: Test
+        run: cargo test --release
+
+      - name: Fetch Open-Shell (bundled by the installer)
+        shell: pwsh
+        run: |
+          $out = "installer/vendor/$env:OPENSHELL_FILE"
+          Invoke-WebRequest "https://github.com/Open-Shell/Open-Shell-Menu/releases/download/v$env:OPENSHELL_VERSION/$env:OPENSHELL_FILE" -OutFile $out
+          $hash = (Get-FileHash $out -Algorithm SHA256).Hash
+          if ($hash -ne $env:OPENSHELL_SHA256) { throw "Open-Shell download hash mismatch: $hash" }
+
+      - name: Build installer
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" installer/cowbar.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
+
       - name: Package
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item installer/output/cowbar-setup-*.exe dist/
           Copy-Item target/release/cowbar.exe dist/cowbar.exe
-          Compress-Archive -Path dist/cowbar.exe, README.md, LICENSE -DestinationPath dist/cowbar-windows-x64.zip
+          Compress-Archive -Path dist/cowbar.exe, README.md, LICENSE -DestinationPath dist/cowbar-portable-x64.zip
+          Remove-Item dist/cowbar.exe
+
       - uses: actions/upload-artifact@v4
         with:
           name: cowbar
           path: dist/*
+
       - name: Publish release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: |
-            dist/cowbar.exe
-            dist/cowbar-windows-x64.zip
+          files: dist/*
           generate_release_notes: true

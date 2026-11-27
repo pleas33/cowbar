@@ -146,6 +146,21 @@ pub fn exe_path(hwnd_raw: isize) -> Option<String> {
     }
 }
 
+/// The icon of an exe file, the same way the bar's running-app icons are fetched.
+pub fn icon_of_exe(path: &str) -> Option<IconImg> {
+    let w: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        let mut large = HICON::default();
+        let n = ExtractIconExW(PCWSTR(w.as_ptr()), 0, Some(&mut large), None, 1);
+        if n == 0 || large.is_invalid() {
+            return None;
+        }
+        let img = hicon_to_rgba(large);
+        let _ = DestroyIcon(large);
+        img
+    }
+}
+
 unsafe fn exe_icon(hwnd: HWND) -> Option<IconImg> {
     unsafe {
         let mut pid = 0u32;

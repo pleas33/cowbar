@@ -169,7 +169,7 @@ impl Cowbar {
             icons: HashMap::new(),
             pins: pins::list(),
             pin_icons: HashMap::new(),
-            pins_at: Instant::now(),
+            pins_at: Instant::now() - Duration::from_secs(10),
             sampler: sampler::Sampler::start(cc.egui_ctx.clone()),
             snap_gen: 0,
             cpu: 0.0,
@@ -314,6 +314,9 @@ impl Cowbar {
         ctx.all_styles_mut(|style| {
             style.visuals.override_text_color = Some(text);
             style.spacing.item_spacing = egui::vec2(4.0, 0.0);
+            // A bar is all icons and small pills, so hover labels should appear at once rather
+            // than after egui's usual pause.
+            style.interaction.tooltip_delay = 0.05;
             for f in style.text_styles.values_mut() {
                 f.size = size;
             }
@@ -365,7 +368,10 @@ impl Cowbar {
         }
         self.pins_at = Instant::now();
         let fresh = pins::list();
-        if fresh == self.pins {
+        // Load icons for any pin that has none yet, also for the pins read at startup (which
+        // the "list changed" check below would otherwise skip forever).
+        let missing = self.pins.iter().any(|p| !self.pin_icons.contains_key(&p.lnk));
+        if fresh == self.pins && !missing {
             return;
         }
         self.pins = fresh;
@@ -375,7 +381,7 @@ impl Cowbar {
             if self.pin_icons.contains_key(&pin.lnk) {
                 continue;
             }
-            let tex = pins::icon(&pin.lnk).map(|img| {
+            let tex = pins::icon(pin).map(|img| {
                 let ci = egui::ColorImage::from_rgba_unmultiplied([img.w, img.h], &img.rgba);
                 ctx.load_texture(
                     format!("pin-{}", pin.lnk.display()),
@@ -509,6 +515,8 @@ impl Cowbar {
 
         let icon_size = cfg.tasks.icon_size;
         let slot = egui::vec2(icon_size + 12.0, (icon_size + 8.0).min(inner.height()));
+        // Pins are launchers, not windows: a tighter slot so a row of them costs little space.
+        let pin_slot = egui::vec2(icon_size + 4.0, slot.y);
 
         // Pinned apps: their own strip, XP quick-launch style, ending in a thin divider. A pin
         // whose app is already running gets a small dot; clicking it focuses that window
@@ -521,7 +529,7 @@ impl Cowbar {
         let mut launch: Option<usize> = None;
         if cfg.tasks.enabled && !self.pins.is_empty() {
             for (i, pin) in self.pins.iter().enumerate() {
-                let (rect, resp) = left.allocate_exact_size(slot, egui::Sense::click());
+                let (rect, resp) = left.allocate_exact_size(pin_slot, egui::Sense::click());
                 let resp = resp
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .on_hover_text(&pin.name);
@@ -554,17 +562,6 @@ impl Cowbar {
                         );
                     }
                 }
-                let running = pin
-                    .exe
-                    .as_ref()
-                    .is_some_and(|e| running_exes.iter().any(|(r, _)| r == e));
-                if running {
-                    p.circle_filled(
-                        egui::pos2(rect.center().x, rect.bottom() - 2.0),
-                        1.5,
-                        pal.subtext,
-                    );
-                }
                 if resp.clicked() {
                     launch = Some(i);
                 }
@@ -578,7 +575,7 @@ impl Cowbar {
                 }
             }
             // Divider between pinned and running apps.
-            let (div, _) = left.allocate_exact_size(egui::vec2(9.0, slot.y), egui::Sense::hover());
+            let (div, _) = left.allocate_exact_size(egui::vec2(9.0, pin_slot.y), egui::Sense::hover());
             left.painter().line_segment(
                 [
                     egui::pos2(div.center().x, div.top() + 4.0),
