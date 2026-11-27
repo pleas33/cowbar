@@ -482,7 +482,9 @@ pub struct Menu {
     query: String,
     entries: Vec<Entry>,
     pins: Vec<String>,
-    sel: usize,
+    /// Highlighted row, or none: a freshly opened menu highlights nothing, so a stray Enter
+    /// just closes it instead of launching whatever happened to be first.
+    sel: Option<usize>,
     seen_focus: bool,
     first_frame: bool,
     confirm: Option<&'static str>,
@@ -687,6 +689,15 @@ fn power(action: &str) {
 }
 
 impl Menu {
+    /// The Win key went down very recently. Windows' own Start can grab the foreground for a
+    /// moment when Win is pressed (cowbar's start guard then dismisses it), so a focus loss right
+    /// after a Win press is not the user clicking away and must not close the menu. The Win press
+    /// itself delivers the close (or open) through `toggle`.
+    fn win_just_pressed() -> bool {
+        let win = crate::hotkey::last_win_down_ms();
+        win != 0 && crate::hotkey::now_ms().saturating_sub(win) < 1500
+    }
+
     pub fn toggle(&mut self) {
         if self.open {
             self.open = false;
@@ -694,14 +705,15 @@ impl Menu {
         } else if self
             .closed_at
             .is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(500))
+            && !Self::win_just_pressed()
         {
-            // Just closed by losing focus; this is the tail of the same click.
+            // Just closed by losing focus to a click; this is the tail of the same click.
         } else {
             self.open = true;
             self.query.clear();
             self.entries = scan();
             self.pins = load_pins();
-            self.sel = 0;
+            self.sel = None;
             self.seen_focus = false;
             self.first_frame = true;
             self.focus_tries = 40;
@@ -756,7 +768,17 @@ impl Menu {
 
             match ui.input(|i| i.viewport().focused) {
                 Some(true) => self.seen_focus = true,
-                Some(false) if self.seen_focus => close = true,
+                // Losing focus means the user clicked elsewhere: close. Except right after a
+                // Win press, when it's Windows' Start grabbing focus (the guard sends it away);
+                // then take focus back instead.
+                Some(false) if self.seen_focus => {
+                    if Self::win_just_pressed() {
+                        self.seen_focus = false;
+                        self.focus_tries = 20;
+                    } else {
+                        close = true;
+                    }
+                }
                 _ => {}
             }
             if std::env::var_os("COWBAR_DEBUG").is_some() {
@@ -791,49 +813,97 @@ impl Menu {
                 }
                 h
             };
-            if self.sel >= hits.len() {
-                self.sel = hits.len().saturating_sub(1);
+            // Nothing is highlighted while the search box is empty, so Enter is a safe way out.
+            // Typing a search highlights its best match, so Enter launches that.
+            if hits.is_empty() {
+                self.sel = None;
+            } else if searching && self.sel.is_none() {
+                self.sel = Some(0);
+            } else if self.sel.is_some_and(|s| s >= hits.len()) {
+                self.sel = Some(hits.len() - 1);
             }
 
             let mut moved = false;
-            if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowDown))
-                && self.sel + 1 < hits.len()
+            if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowDown)) && !hits.is_empty()
             {
-                self.sel += 1;
+                self.sel = Some(match self.sel {
+                    None => 0,
+                    Some(s) if s + 1 < hits.len() => s + 1,
+                    Some(s) => s,
+                });
                 moved = true;
             }
-            if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowUp)) && self.sel > 0 {
-                self.sel -= 1;
+            if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowUp))
+                && let Some(s) = self.sel
+                && s > 0
+            {
+                self.sel = Some(s - 1);
                 moved = true;
             }
             if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
                 close = true;
             }
             if ui.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::P))
-                && let Some(i) = hits.get(self.sel) {
+                && let Some(i) = self.sel.and_then(|s| hits.get(s)) {
                     toggle_pin = Some(self.entries[*i].id.clone());
                 }
-            if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter))
-                && let Some(i) = hits.get(self.sel) {
+            // Enter launches the highlighted entry, and closes the menu either way: with nothing
+            // highlighted it is just a way out.
+            if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
+                if let Some(i) = self.sel.and_then(|s| hits.get(s)) {
                     to_launch = Some(self.entries[*i].kind.clone());
                 }
+                close = true;
+            }
 
             let inner = rect.shrink(10.0);
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner));
             let ui = &mut child;
 
-            // Search box.
+            // Search box, with a close button to its right.
+            let close_w = 30.0;
             let te = egui::TextEdit::singleline(&mut self.query)
                 .hint_text("search apps and settings...")
-                .desired_width(f32::INFINITY)
+                .desired_width(ui.available_width() - close_w - 6.0)
                 .margin(egui::Margin::symmetric(8, 6));
             let r = ui.add(te);
+            let close_rc = egui::Rect::from_min_size(
+                egui::pos2(inner.right() - close_w, r.rect.top()),
+                egui::vec2(close_w, r.rect.height()),
+            );
+            let cr = ui.interact(close_rc, ui.scope_id().with("close"), Sense::click());
+            ui.painter().rect_filled(
+                close_rc,
+                3.0,
+                if cr.hovered() { pal.red } else { pal.surface0 },
+            );
+            let xc = close_rc.center();
+            let xs = 4.5;
+            let stroke = egui::Stroke::new(
+                1.6,
+                if cr.hovered() { pal.base } else { pal.subtext },
+            );
+            ui.painter().line_segment(
+                [xc + egui::vec2(-xs, -xs), xc + egui::vec2(xs, xs)],
+                stroke,
+            );
+            ui.painter().line_segment(
+                [xc + egui::vec2(-xs, xs), xc + egui::vec2(xs, -xs)],
+                stroke,
+            );
+            if cr
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text("close (Esc)")
+                .clicked()
+            {
+                close = true;
+            }
             if self.first_frame {
                 r.request_focus();
                 self.first_frame = false;
             }
             if r.changed() {
-                self.sel = 0;
+                self.sel = None;
             }
             ui.add_space(8.0);
 
@@ -860,7 +930,7 @@ impl Menu {
                             egui::vec2(ui.available_width(), 26.0),
                             Sense::click(),
                         );
-                        let selected = row == self.sel;
+                        let selected = Some(row) == self.sel;
                         if selected {
                             ui.painter().rect_filled(rc, 3.0, pal.surface0);
                             if moved {
@@ -920,7 +990,7 @@ impl Menu {
                             );
                         }
                         if resp.hovered() && ui.input(|i| i.pointer.delta() != egui::Vec2::ZERO) {
-                            self.sel = row;
+                            self.sel = Some(row);
                         }
                         if resp.clicked() {
                             let on_pin = ui

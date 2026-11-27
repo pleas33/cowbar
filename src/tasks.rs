@@ -129,6 +129,23 @@ pub fn icon_for(hwnd_raw: isize) -> Option<IconImg> {
     }
 }
 
+/// Full path of the program that owns a window, e.g. `C:\...\chrome.exe`.
+pub fn exe_path(hwnd_raw: isize) -> Option<String> {
+    unsafe {
+        let hwnd = HWND(hwnd_raw as *mut _);
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        let proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut buf = [0u16; 520];
+        let mut len = buf.len() as u32;
+        let ok =
+            QueryFullProcessImageNameW(proc, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len);
+        let _ = CloseHandle(proc);
+        ok.ok()?;
+        Some(String::from_utf16_lossy(&buf[..len as usize]))
+    }
+}
+
 unsafe fn exe_icon(hwnd: HWND) -> Option<IconImg> {
     unsafe {
         let mut pid = 0u32;
@@ -151,7 +168,7 @@ unsafe fn exe_icon(hwnd: HWND) -> Option<IconImg> {
     }
 }
 
-unsafe fn hicon_to_rgba(hicon: HICON) -> Option<IconImg> {
+pub(crate) unsafe fn hicon_to_rgba(hicon: HICON) -> Option<IconImg> {
     unsafe {
         let mut info = ICONINFO::default();
         GetIconInfo(hicon, &mut info).ok()?;

@@ -12,12 +12,16 @@ modules.
 ## Features
 
 - **One bar per monitor**, each sized for its own display scaling
-- **Open programs** as icons that keep their place: click to focus, right-click for
-  *Switch to / Close window / End process*, hover for a live window preview
+- **Pinned apps** in their own strip at the left, XP quick-launch style. It is the same list as
+  Windows' *Pin to taskbar*, so pinning anywhere in Windows pins on cowbar too; right-click a
+  running app for *Pin to bar*, or a pin for *Unpin from bar*
+- **Open programs** as icons that keep their place: click to focus (again to minimize),
+  right-click for *Switch to / Pin to bar / Close window / End process*, hover for a live preview
 - **Now playing** (Spotify, browsers, anything with Windows media controls) with prev / play / next,
   and an arrow to pick the audio output device; the `VOL` pill opens the same picker
 - **Desktops**: `1 2 +` pills to switch, add and close virtual desktops
 - **Show desktop** strip at the far top-right of the bar, like the one on the Windows taskbar
+- **Right-click the bar** anywhere empty for Task Manager, the config and Quit
 - **Launcher menu**: searchable apps (Start Menu shortcuts and Steam games) *and* Windows settings
   ("mouse", "bluetooth", "wallpaper" ...), pins, theme picker and power buttons
 - **Hides behind full-screen apps** (games, F11 video), per monitor
@@ -31,14 +35,28 @@ modules.
 
 | Keys | Action |
 |---|---|
-| `Win+Space` | open the launcher on the monitor the mouse is on |
-| `Win+1` ... `Win+9` | focus the Nth app icon on the bar |
+| `Win` (tap) | open / close the cowbar menu |
+| `Win+Space` | open / close the cowbar menu on the monitor the mouse is on |
+| `Win+1` ... `Win+9` | focus the Nth app icon on the bar (again to minimize) |
 | `Win+Ctrl+1` ... `Win+Ctrl+9` | go to desktop N |
 | `Win+Ctrl+D` | new desktop (Windows' own shortcut; cowbar leaves it alone) |
 | `Win+Ctrl+W` | close the desktop you are on (not desktop 1) |
 
-A lone tap of the Windows key no longer opens the Windows Start menu (`block_start`).
+With `block_start` on, the Windows key belongs to cowbar instead of the Windows Start menu.
+In the menu, Enter launches the highlighted app; with nothing highlighted it just closes the menu.
 Every one of these can be switched off in the config.
+
+## Install
+
+Run `cowbar-setup-<version>.exe`. It installs cowbar for every user, starts it at login, and
+silently installs the Start Menu part of [Open-Shell](https://github.com/Open-Shell/Open-Shell-Menu),
+configured to do nothing on its own. That is what keeps the Windows 11 Start menu from appearing,
+which a program running outside Explorer can't fully do by itself. Uninstalling cowbar removes
+Open-Shell again and puts the Windows taskbar back.
+
+To build the installer: install [Inno Setup 6](https://jrsoftware.org/isinfo.php), put
+`OpenShellSetup_4_4_198.exe` from Open-Shell's releases in `installer\vendor\`, run
+`cargo build --release`, then `iscc installer\cowbar.iss`.
 
 ## Build
 

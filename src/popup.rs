@@ -17,6 +17,10 @@ pub enum Action {
     Focus(isize),
     EndProcess(isize),
     CloseWindow(isize),
+    /// Pin the program behind this window to the bar.
+    Pin(isize),
+    /// Unpin the n-th pinned app.
+    Unpin(usize),
     TaskManager,
     CloseDesktop,
     EditConfig,

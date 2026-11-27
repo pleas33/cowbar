@@ -1,3 +1,6 @@
 /target
 *.log
 hang-*.txt
+
+/installer/vendor/*.exe
+/installer/output/

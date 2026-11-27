@@ -295,8 +295,15 @@ fn place(hwnd: HWND, mon: Mon, height: i32) -> RECT {
         abd.uEdge = ABE_TOP;
         abd.rc = want;
         SHAppBarMessage(ABM_QUERYPOS, &mut abd);
-        abd.rc.bottom = abd.rc.top + height;
+        // Windows trims the rectangle around other bars on the screen, including the native
+        // taskbar, which is still visible for a moment at login. Keeping its trim would leave
+        // the bar floating below the top edge (and a gap in the corner) until the next monitor
+        // change. cowbar is the top bar: take the whole top strip of the monitor.
+        abd.rc = want;
         SHAppBarMessage(ABM_SETPOS, &mut abd);
+        // SETPOS trims it again; the reservation Windows keeps is fine (it only shapes the work
+        // area), but the bar itself is still drawn across the whole top strip.
+        abd.rc = want;
         granted = abd.rc;
         if std::env::var_os("COWBAR_DEBUG").is_some() {
             eprintln!(

@@ -9,6 +9,7 @@ mod hotkey;
 mod media;
 mod menu;
 mod picker;
+mod pins;
 mod popup;
 mod sampler;
 mod scripts;
@@ -16,11 +17,13 @@ mod startup;
 mod tasks;
 mod theme;
 mod volume;
+mod startguard;
 mod volpop;
 mod welcome;
 mod workspaces;
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime};
 
 use eframe::egui::{
@@ -46,6 +49,10 @@ struct Cowbar {
     applied_font: Option<(String, f32)>,
     tasks: Vec<tasks::Task>,
     icons: HashMap<isize, (Option<egui::TextureHandle>, Instant)>,
+    /// Pinned apps (Windows' own taskbar pins), re-read every few seconds, with their icons.
+    pins: Vec<pins::Pin>,
+    pin_icons: HashMap<PathBuf, Option<egui::TextureHandle>>,
+    pins_at: Instant,
     /// Slow system queries run on their own thread; the UI only reads its latest snapshot.
     sampler: sampler::Sampler,
     snap_gen: u64,
@@ -160,6 +167,9 @@ impl Cowbar {
             applied_font: None,
             tasks: Vec::new(),
             icons: HashMap::new(),
+            pins: pins::list(),
+            pin_icons: HashMap::new(),
+            pins_at: Instant::now(),
             sampler: sampler::Sampler::start(cc.egui_ctx.clone()),
             snap_gen: 0,
             cpu: 0.0,
@@ -192,6 +202,8 @@ impl Cowbar {
             me.loaded.cfg.workspaces.enabled && me.loaded.cfg.workspaces.keys,
         );
         hotkey::start(cc.egui_ctx.clone());
+        startguard::set_enabled(me.loaded.cfg.launcher.block_start);
+        startguard::start();
         health::register_ui_thread();
         health::start();
         fullscreen::set_enabled(me.loaded.cfg.bar.hide_in_fullscreen);
@@ -219,6 +231,7 @@ impl Cowbar {
                 self.scripts.apply(&self.loaded.cfg.custom, ctx);
                 appbar::set_hide(self.loaded.cfg.bar.hide_taskbar);
                 fullscreen::set_enabled(self.loaded.cfg.bar.hide_in_fullscreen);
+                startguard::set_enabled(self.loaded.cfg.launcher.block_start);
                 hotkey::configure(
                     self.loaded.cfg.launcher.win_space,
                     self.loaded.cfg.launcher.block_start,
@@ -343,6 +356,37 @@ impl Cowbar {
         }
     }
 
+    /// Re-read the pinned apps (someone may have pinned or unpinned one anywhere in Windows) and
+    /// load the icons of any new pins. Icons come from the shell, which is quick for a handful of
+    /// shortcuts, so this runs on the UI thread but only every few seconds.
+    fn refresh_pins(&mut self, ctx: &egui::Context) {
+        if self.pins_at.elapsed() < Duration::from_secs(3) {
+            return;
+        }
+        self.pins_at = Instant::now();
+        let fresh = pins::list();
+        if fresh == self.pins {
+            return;
+        }
+        self.pins = fresh;
+        self.pin_icons
+            .retain(|lnk, _| self.pins.iter().any(|p| &p.lnk == lnk));
+        for pin in &self.pins {
+            if self.pin_icons.contains_key(&pin.lnk) {
+                continue;
+            }
+            let tex = pins::icon(&pin.lnk).map(|img| {
+                let ci = egui::ColorImage::from_rgba_unmultiplied([img.w, img.h], &img.rgba);
+                ctx.load_texture(
+                    format!("pin-{}", pin.lnk.display()),
+                    ci,
+                    egui::TextureOptions::LINEAR,
+                )
+            });
+            self.pin_icons.insert(pin.lnk.clone(), tex);
+        }
+    }
+
     /// Bar height in physical pixels on `mon`. `bar.height` is given for the primary monitor; other
     /// monitors get the same height in points, so the bars look the same size on every screen.
     fn bar_h_px(&self, mon: appbar::Mon) -> i32 {
@@ -401,6 +445,24 @@ impl Cowbar {
         let inner = rect.shrink2(egui::vec2(4.0, 3.0));
         let popup_y = mon.top + self.bar_h_px(mon) + (2.0 * mon.scale) as i32;
 
+        // Right-click on empty bar space: a menu with Task Manager first. Registered before
+        // anything else, so every pill and icon drawn on top keeps its own right-click.
+        let bg = ui.interact(rect, ui.scope_id().with("bar-bg"), egui::Sense::click());
+        if bg.secondary_clicked()
+            && let Some(p) = bg.interact_pointer_pos()
+        {
+            self.ctx_menu.open_at(
+                to_px(p.x),
+                popup_y,
+                mon,
+                vec![
+                    ("Task Manager", popup::Action::TaskManager),
+                    ("Edit config", popup::Action::EditConfig),
+                    ("Quit cowbar", popup::Action::Quit),
+                ],
+            );
+        }
+
         // Left: launcher button + open programs (icons only). Desktop pills sit between this
         // area and the clock, so the program list stops short of them.
         let center_left = rect.center().x - 130.0 - 12.0;
@@ -445,9 +507,102 @@ impl Cowbar {
             }
         left.add_space(6.0);
 
-        let mut clicked: Option<tasks::Task> = None;
         let icon_size = cfg.tasks.icon_size;
         let slot = egui::vec2(icon_size + 12.0, (icon_size + 8.0).min(inner.height()));
+
+        // Pinned apps: their own strip, XP quick-launch style, ending in a thin divider. A pin
+        // whose app is already running gets a small dot; clicking it focuses that window
+        // instead of starting a second copy.
+        let running_exes: Vec<(String, isize)> = self
+            .tasks
+            .iter()
+            .filter_map(|t| tasks::exe_path(t.hwnd).map(|e| (e.to_lowercase(), t.hwnd)))
+            .collect();
+        let mut launch: Option<usize> = None;
+        if cfg.tasks.enabled && !self.pins.is_empty() {
+            for (i, pin) in self.pins.iter().enumerate() {
+                let (rect, resp) = left.allocate_exact_size(slot, egui::Sense::click());
+                let resp = resp
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(&pin.name);
+                let p = left.painter();
+                if resp.hovered() {
+                    p.rect_filled(rect, radius, pal.surface0.gamma_multiply(0.6));
+                }
+                let icon_rect = egui::Rect::from_center_size(
+                    rect.center() - egui::vec2(0.0, 1.0),
+                    egui::vec2(icon_size, icon_size),
+                );
+                match self.pin_icons.get(&pin.lnk) {
+                    Some(Some(tex)) => {
+                        p.image(
+                            tex.id(),
+                            icon_rect,
+                            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                            Color32::WHITE,
+                        );
+                    }
+                    _ => {
+                        let initial =
+                            pin.name.chars().next().unwrap_or('?').to_uppercase().to_string();
+                        p.text(
+                            icon_rect.center(),
+                            egui::Align2::CENTER_CENTER,
+                            initial,
+                            egui::FontId::proportional(13.0),
+                            pal.accent,
+                        );
+                    }
+                }
+                let running = pin
+                    .exe
+                    .as_ref()
+                    .is_some_and(|e| running_exes.iter().any(|(r, _)| r == e));
+                if running {
+                    p.circle_filled(
+                        egui::pos2(rect.center().x, rect.bottom() - 2.0),
+                        1.5,
+                        pal.subtext,
+                    );
+                }
+                if resp.clicked() {
+                    launch = Some(i);
+                }
+                if resp.secondary_clicked() {
+                    self.ctx_menu.open_at(
+                        to_px(rect.left()),
+                        popup_y,
+                        mon,
+                        vec![("Unpin from bar", popup::Action::Unpin(i))],
+                    );
+                }
+            }
+            // Divider between pinned and running apps.
+            let (div, _) = left.allocate_exact_size(egui::vec2(9.0, slot.y), egui::Sense::hover());
+            left.painter().line_segment(
+                [
+                    egui::pos2(div.center().x, div.top() + 4.0),
+                    egui::pos2(div.center().x, div.bottom() - 4.0),
+                ],
+                egui::Stroke::new(1.0, pal.surface1),
+            );
+        }
+        if let Some(i) = launch
+            && let Some(pin) = self.pins.get(i)
+        {
+            // Already running: bring it forward, like a taskbar pin does.
+            let open = pin
+                .exe
+                .as_ref()
+                .and_then(|e| running_exes.iter().find(|(r, _)| r == e).map(|(_, h)| *h));
+            match open {
+                Some(h) => tasks::focus(h),
+                None => pins::launch(pin),
+            }
+            self.sampler.poke();
+        }
+
+        let mut clicked: Option<tasks::Task> = None;
         if cfg.tasks.enabled {
             for t in &self.tasks {
                 let (rect, resp) = left.allocate_exact_size(slot, egui::Sense::click());
@@ -462,6 +617,7 @@ impl Cowbar {
                         mon,
                         vec![
                             ("Switch to", popup::Action::Focus(t.hwnd)),
+                            ("Pin to bar", popup::Action::Pin(t.hwnd)),
                             ("Close window", popup::Action::CloseWindow(t.hwnd)),
                             ("End process", popup::Action::EndProcess(t.hwnd)),
                         ],
@@ -1025,6 +1181,7 @@ impl eframe::App for Cowbar {
         }
         self.guard.ensure_position();
         self.refresh_monitors();
+        self.refresh_pins(&ctx);
         self.hover = None;
         if hotkey::take() {
             if std::env::var_os("COWBAR_DEBUG").is_some() {
@@ -1035,13 +1192,12 @@ impl eframe::App for Cowbar {
             self.menu.toggle();
         }
         if let Some(n) = hotkey::take_app_cmd() {
-            // Win+N focuses the Nth icon as drawn on the bar. Pressing it on the focused app
-            // does nothing (it never minimizes), so a double-tap can't hide what you're using.
-            if let Some(t) = self.tasks.get(n as usize - 1)
-                && !t.focused {
-                    tasks::focus(t.hwnd);
-                    self.sampler.poke();
-                }
+            // Win+N acts like clicking the Nth icon on the bar: focus it, or minimize it if it
+            // is already the focused window.
+            if let Some(t) = self.tasks.get(n as usize - 1) {
+                tasks::activate(t);
+                self.sampler.poke();
+            }
         }
         if let Some(cmd) = hotkey::take_desktop_cmd() {
             // The sampler refreshes every 250 ms, so this count is at most that old.
@@ -1101,6 +1257,7 @@ impl eframe::App for Cowbar {
         let primary_h = self.bar_h_px(self.mons[0]);
         let menu_h = self.bar_h_px(self.menu.mon);
         let picked = self.menu.show(&ctx, menu_h, &pal, &cfg.theme);
+        startguard::set_menu_open(self.menu.open);
         if let Some(name) = picked
             && let Err(e) = config::set_theme(name) {
                 self.cfg_error = Some(e);
@@ -1160,6 +1317,31 @@ impl eframe::App for Cowbar {
                     }
                 }
                 popup::Action::Focus(h) => tasks::focus(h),
+                popup::Action::Pin(h) => {
+                    if let Some(exe) = tasks::exe_path(h) {
+                        let name = std::path::Path::new(&exe)
+                            .file_stem()
+                            .map(|s| s.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| "app".into());
+                        // Writing the shortcut runs a short helper; keep it off the UI thread.
+                        let errors = self.audio_errors.clone();
+                        std::thread::spawn(move || {
+                            if let Err(e) = pins::pin_exe(&exe, &name)
+                                && let Ok(mut g) = errors.lock()
+                            {
+                                *g = Some(e);
+                            }
+                        });
+                        // Pick the new pin up on the next pin refresh.
+                        self.pins_at = Instant::now() - Duration::from_secs(10);
+                    }
+                }
+                popup::Action::Unpin(i) => {
+                    if let Some(pin) = self.pins.get(i) {
+                        pins::unpin(pin);
+                    }
+                    self.pins_at = Instant::now() - Duration::from_secs(10);
+                }
                 popup::Action::EndProcess(h) => {
                     tasks::end_process(h);
                     self.sampler.poke();
