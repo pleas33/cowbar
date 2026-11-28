@@ -401,11 +401,15 @@ impl AppBarGuard {
             if !GetMonitorInfoW(hmon, &mut mi).as_bool() {
                 return;
             }
-            if mi.rcWork.top >= self.rc.bottom {
+            // The bottom too: cowbar puts the Windows taskbar on auto-hide, so nothing should be
+            // reserved there, but a work area set while the taskbar still reserved its strip keeps
+            // that gap and maximized windows stop short of the bottom edge.
+            if mi.rcWork.top >= self.rc.bottom && mi.rcWork.bottom == mi.rcMonitor.bottom {
                 return;
             }
             let mut work = mi.rcWork;
-            work.top = self.rc.bottom;
+            work.top = work.top.max(self.rc.bottom);
+            work.bottom = mi.rcMonitor.bottom;
             // No SPIF_SENDCHANGE: broadcasting the change makes Explorer recompute work areas,
             // which wipes this one again, a loop. New and re-maximized windows read it anyway.
             if SystemParametersInfoW(

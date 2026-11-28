@@ -9,7 +9,7 @@
 ; Open-Shell is MIT licensed; its license ships in {app}\licenses and is shown on the license page.
 
 #define AppName "cowbar"
-#define AppVersion "2.1.0"
+#define AppVersion "2.1.1"
 #define OpenShellSetup "OpenShellSetup_4_4_198.exe"
 
 [Setup]
