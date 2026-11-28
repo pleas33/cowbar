@@ -94,6 +94,7 @@ theme = "nord"
 [bar]
 hide_taskbar = true        # false: use Windows' own auto-hide instead
 hide_in_fullscreen = true
+match_windows = true       # title bars, accent color and dark/light mode follow the theme
 all_monitors = true
 
 [clock]

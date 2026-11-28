@@ -25,6 +25,7 @@ mod volume;
 mod startguard;
 mod volpop;
 mod welcome;
+mod winstyle;
 mod workspaces;
 
 use std::collections::HashMap;
@@ -1519,6 +1520,7 @@ impl eframe::App for Cowbar {
         self.menu.show(&ctx, menu_h, &pal);
         startguard::set_menu_open(self.menu.open);
         let real_pal = self.loaded.pal;
+        winstyle::set(cfg.bar.match_windows, &real_pal);
         if let Some(id) = self.themes.show(&ctx, &real_pal, &cfg.theme)
             && let Err(e) = config::set_theme(&id)
         {
@@ -1659,6 +1661,12 @@ fn main() -> eframe::Result<()> {
         }
         return Ok(());
     }
+    // `cowbar --restore-colors` (run by the uninstaller): put the user's own Windows accent color
+    // and light/dark mode back.
+    if args.get(1).map(String::as_str) == Some("--restore-colors") {
+        winstyle::restore();
+        return Ok(());
+    }
     // `cowbar --install-theme <file>` (what double-clicking a .cowtheme runs), or a theme file
     // dropped onto cowbar.exe: install it, switch to it, say so, and exit. A running bar picks the
     // change up from config.toml on its own.
@@ -1711,5 +1719,6 @@ fn main() -> eframe::Result<()> {
         Box::new(|cc| Ok(Box::new(Cowbar::new(cc)))),
     );
     appbar::restore_taskbar();
+    winstyle::reset_title_bars();
     result
 }

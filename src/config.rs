@@ -26,6 +26,8 @@ hide_taskbar = true            # hide the Windows taskbar completely, so it can'
                                # mouse touches the screen edge (false = Windows auto-hide)
 all_monitors = true            # one bar on every monitor
 hide_in_fullscreen = true      # the bar slips behind full-screen apps (games, F11 video)
+match_windows = true           # Windows follows the theme: title bars, accent color, dark/light
+                               # mode (false puts your own Windows colors back)
 
 [launcher]
 label = "cowbar"               # text on the menu button (right-click it to edit this file)
@@ -156,6 +158,8 @@ pub struct Bar {
     pub hide_taskbar: bool,
     pub all_monitors: bool,
     pub hide_in_fullscreen: bool,
+    /// Windows follows the theme: other apps' title bars, the accent color and dark/light mode.
+    pub match_windows: bool,
 }
 
 #[derive(Deserialize, Clone)]
@@ -293,6 +297,7 @@ impl Default for Bar {
             hide_taskbar: true,
             all_monitors: true,
             hide_in_fullscreen: true,
+            match_windows: true,
         }
     }
 }

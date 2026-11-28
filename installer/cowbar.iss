@@ -9,7 +9,7 @@
 ; Open-Shell is MIT licensed; its license ships in {app}\licenses and is shown on the license page.
 
 #define AppName "cowbar"
-#define AppVersion "2.1.1"
+#define AppVersion "2.2.0"
 #define OpenShellSetup "OpenShellSetup_4_4_198.exe"
 
 [Setup]
@@ -96,6 +96,9 @@ Filename: "{app}\cowbar.exe"; Flags: nowait runasoriginaluser; Check: WizardSile
 ; Stop cowbar so it puts the Windows taskbar back, then remove Open-Shell.
 Filename: "{sys}\taskkill.exe"; Parameters: "/IM cowbar.exe"; Flags: runhidden; \
     RunOnceId: "StopCowbar"
+; Give back the user's own Windows accent color and light/dark mode (bar.match_windows).
+Filename: "{app}\cowbar.exe"; Parameters: "--restore-colors"; \
+    Flags: runhidden waituntilterminated; RunOnceId: "RestoreColors"
 Filename: "{sys}\msiexec.exe"; Parameters: "/x {code:OpenShellProductCode} /qn"; \
     Flags: runhidden waituntilterminated; Check: OpenShellInstalled; RunOnceId: "RemoveOpenShell"
 
