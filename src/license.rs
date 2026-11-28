@@ -378,7 +378,11 @@ impl License {
         });
         Self {
             shared,
-            window: Window::default(),
+            // The free key comes already typed in: cowbar is free, paying is a donation.
+            window: Window {
+                key: "cb007".into(),
+                ..Default::default()
+            },
             nag: true,
         }
     }

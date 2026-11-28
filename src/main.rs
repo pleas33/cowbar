@@ -168,6 +168,41 @@ fn install_theme_cli(path: &str) {
     }
 }
 
+fn already_running_box() {
+    use windows::Win32::UI::WindowsAndMessaging::{MB_ICONINFORMATION, MB_OK, MessageBoxW};
+    use windows::core::HSTRING;
+    unsafe {
+        let _ = MessageBoxW(
+            None,
+            &HSTRING::from("cowbar is already running."),
+            &HSTRING::from("cowbar"),
+            MB_OK | MB_ICONINFORMATION,
+        );
+    }
+}
+
+/// Claim cowbar's per-user mutex, which the process then holds until it exits. False if another
+/// copy holds it for 3 s (a copy that's just quitting, as during an update, gets that long).
+fn single_instance() -> bool {
+    use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError};
+    use windows::Win32::System::Threading::CreateMutexW;
+    for _ in 0..15 {
+        let Ok(h) = (unsafe { CreateMutexW(None, false, windows::core::w!("Local\\cowbar-bar")) }) else {
+            // Can't tell: don't stand in the way.
+            return true;
+        };
+        if unsafe { GetLastError() } != ERROR_ALREADY_EXISTS {
+            // Deliberately never closed: Windows releases it when cowbar exits.
+            return true;
+        }
+        unsafe {
+            let _ = CloseHandle(h);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    false
+}
+
 fn exe_path() -> Option<std::path::PathBuf> {
     std::env::current_exe().ok()
 }
@@ -579,7 +614,6 @@ impl Cowbar {
                 vec![
                     ("Task Manager", popup::Action::TaskManager),
                     ("Edit config", popup::Action::EditConfig),
-                    ("License...", popup::Action::License),
                     ("Quit cowbar", popup::Action::Quit),
                 ],
             );
@@ -622,7 +656,6 @@ impl Cowbar {
                         ("Task Manager", popup::Action::TaskManager),
                         ("Edit config", popup::Action::EditConfig),
                         ("cowbar properties", popup::Action::Focus(-1)),
-                        ("License...", popup::Action::License),
                         ("Quit cowbar", popup::Action::Quit),
                     ],
                 );
@@ -910,24 +943,19 @@ impl Cowbar {
             }
         }
 
-        // Trial countdown, or the unlock pill once the trial is over.
+        // No license pill on the bar: the status is the last line of every right-click menu.
         let lic = self.license.status();
-        let lic_pill = match lic {
-            license::Status::Trial(d) => Some((format!("trial {d}d"), pal.surface0, pal.accent)),
-            license::Status::Locked => Some(("unlock cowbar".to_string(), pal.accent, pal.base)),
-            license::Status::Unlocked => None,
-        };
-        if let Some((txt, bg, fg)) = lic_pill {
-            let r = pill(&mut right, bg, radius, |ui| {
-                ui.label(RichText::new(txt).color(fg).strong());
-            })
-            .response
-            .interact(egui::Sense::click())
-            .on_hover_cursor(egui::CursorIcon::PointingHand);
-            // Once the trial is over, the reminder opens by itself under this pill at startup.
-            if r.clicked() || (lic == license::Status::Locked && self.license.take_nag()) {
-                self.license.open_at(to_px(r.rect.right()), popup_y, mon);
-            }
+        self.ctx_menu.license_line = Some(match lic {
+            license::Status::Trial(d) => (
+                format!("trial: {d} day{} left", if d == 1 { "" } else { "s" }),
+                pal.subtext,
+            ),
+            license::Status::Locked => ("trial over: unlock cowbar".to_string(), pal.accent),
+            license::Status::Unlocked => ("License...".to_string(), pal.subtext),
+        });
+        // Once the trial is over, the reminder opens by itself at startup, at the bar's right end.
+        if lic == license::Status::Locked && self.license.take_nag() {
+            self.license.open_at(to_px(rect.right() - 4.0), popup_y, mon);
         }
 
         // Tray: a small arrow that drops down the box of tray icons, like "Show hidden icons".
@@ -1658,6 +1686,12 @@ fn main() -> eframe::Result<()> {
     };
     if let Some(path) = theme_arg {
         install_theme_cli(&path);
+        return Ok(());
+    }
+
+    // One bar at a time: two copies fight over the screen edges and the Win key, and freeze.
+    if !single_instance() {
+        already_running_box();
         return Ok(());
     }
 

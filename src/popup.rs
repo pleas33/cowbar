@@ -48,6 +48,9 @@ pub struct ContextMenu {
     y: i32,
     mon: Mon,
     items: Vec<(&'static str, Action)>,
+    /// The license line at the bottom of every menu ("trial: 12 days left"); opens the License
+    /// window. Set by the bar each frame.
+    pub license_line: Option<(String, Color32)>,
     seen_focus: bool,
     serial: u64,
 }
@@ -88,7 +91,8 @@ impl ContextMenu {
             return None;
         }
         let (w, row) = (210.0_f32, 28.0_f32);
-        let h = self.items.len() as f32 * row + 12.0;
+        let lines = self.items.len() + usize::from(self.license_line.is_some());
+        let h = lines as f32 * row + 12.0;
         let s = self.mon.scale;
         let builder = ViewportBuilder::default()
             .with_title("cowbar-context")
@@ -151,6 +155,34 @@ impl ContextMenu {
                     .clicked()
                 {
                     chosen = Some(*action);
+                }
+            }
+
+            // The license line, last, under a thin rule.
+            if let Some((text, col)) = &self.license_line {
+                let n = self.items.len();
+                let rc = egui::Rect::from_min_size(
+                    egui::pos2(rect.left() + 6.0, rect.top() + 6.0 + n as f32 * row),
+                    egui::vec2(w - 12.0, row),
+                );
+                ui.painter().hline(
+                    rc.x_range(),
+                    rc.top(),
+                    egui::Stroke::new(1.0, pal.surface1),
+                );
+                let resp = ui.interact(rc, ui.scope_id().with("license"), Sense::click());
+                if resp.hovered() {
+                    ui.painter().rect_filled(rc, 3.0, pal.surface0);
+                }
+                ui.painter().text(
+                    rc.left_center() + egui::vec2(10.0, 0.0),
+                    Align2::LEFT_CENTER,
+                    text,
+                    FontId::monospace(12.0),
+                    *col,
+                );
+                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    chosen = Some(Action::License);
                 }
             }
         });
