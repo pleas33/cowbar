@@ -32,7 +32,7 @@ Browse and download themes: https://pleas33.github.io/cowbar/
 Source code, docs and the full keyboard shortcut list: https://github.com/pleas33/cowbar
 Share a theme or report a bug: https://github.com/pleas33/cowbar/issues
 
-Free 14-day trial with everything included.
+cowbar is free. If you like it, you can support it with a donation: https://github.com/sponsors/pleas33
 
 ## What's new in this version
 First release on the Microsoft Store.
@@ -51,4 +51,4 @@ as an app bar, read the open windows and tray icons, control virtual desktops, a
 its global keyboard shortcuts (Win+Space, Win+1..9).
 
 ## Pricing
-$9.99, with a 14-day free trial (Partner Center → Pricing and availability → Free trial: 14 days).
+Free (Partner Center → Pricing and availability → Base price: Free; no trial).

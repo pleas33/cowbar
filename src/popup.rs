@@ -26,8 +26,8 @@ pub enum Action {
     EditConfig,
     /// Open the themes panel (stock themes, your own, make / import / share).
     Themes,
-    /// Trial / license key window.
-    License,
+    /// Open the donation page (GitHub Sponsors). cowbar is free.
+    Donate,
     Quit,
 }
 
@@ -48,9 +48,6 @@ pub struct ContextMenu {
     y: i32,
     mon: Mon,
     items: Vec<(&'static str, Action)>,
-    /// The license line at the bottom of every menu ("trial: 12 days left"); opens the License
-    /// window. Set by the bar each frame.
-    pub license_line: Option<(String, Color32)>,
     seen_focus: bool,
     serial: u64,
 }
@@ -62,7 +59,8 @@ impl ContextMenu {
         (self.x, self.y, self.mon)
     }
 
-    /// Every right-click menu on the bar offers Themes, so it is reachable from anywhere on it.
+    /// Every right-click menu on the bar offers Themes, so it is reachable from anywhere on it,
+    /// and ends with Donate.
     pub fn open_at(&mut self, x: i32, y: i32, mon: Mon, mut items: Vec<(&'static str, Action)>) {
         if !items.iter().any(|(_, a)| *a == Action::Themes) {
             let at = items
@@ -70,6 +68,9 @@ impl ContextMenu {
                 .position(|(_, a)| *a == Action::Quit)
                 .unwrap_or(items.len());
             items.insert(at, ("Themes...", Action::Themes));
+        }
+        if !items.iter().any(|(_, a)| *a == Action::Donate) {
+            items.push(("Donate \u{2665}", Action::Donate));
         }
         if std::env::var_os("COWBAR_DEBUG").is_some() {
             eprintln!(
@@ -91,8 +92,7 @@ impl ContextMenu {
             return None;
         }
         let (w, row) = (210.0_f32, 28.0_f32);
-        let lines = self.items.len() + usize::from(self.license_line.is_some());
-        let h = lines as f32 * row + 12.0;
+        let h = self.items.len() as f32 * row + 12.0;
         let s = self.mon.scale;
         let builder = ViewportBuilder::default()
             .with_title("cowbar-context")
@@ -140,6 +140,8 @@ impl ContextMenu {
                 }
                 let col: Color32 = if action.destructive() {
                     pal.red
+                } else if *action == Action::Donate {
+                    pal.pink
                 } else {
                     pal.text
                 };
@@ -155,34 +157,6 @@ impl ContextMenu {
                     .clicked()
                 {
                     chosen = Some(*action);
-                }
-            }
-
-            // The license line, last, under a thin rule.
-            if let Some((text, col)) = &self.license_line {
-                let n = self.items.len();
-                let rc = egui::Rect::from_min_size(
-                    egui::pos2(rect.left() + 6.0, rect.top() + 6.0 + n as f32 * row),
-                    egui::vec2(w - 12.0, row),
-                );
-                ui.painter().hline(
-                    rc.x_range(),
-                    rc.top(),
-                    egui::Stroke::new(1.0, pal.surface1),
-                );
-                let resp = ui.interact(rc, ui.scope_id().with("license"), Sense::click());
-                if resp.hovered() {
-                    ui.painter().rect_filled(rc, 3.0, pal.surface0);
-                }
-                ui.painter().text(
-                    rc.left_center() + egui::vec2(10.0, 0.0),
-                    Align2::LEFT_CENTER,
-                    text,
-                    FontId::monospace(12.0),
-                    *col,
-                );
-                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                    chosen = Some(Action::License);
                 }
             }
         });

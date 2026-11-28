@@ -6,7 +6,6 @@ mod config;
 mod fullscreen;
 mod health;
 mod hotkey;
-mod license;
 mod media;
 mod menu;
 mod net;
@@ -83,7 +82,6 @@ struct Cowbar {
     picker: picker::OutputPicker,
     volpop: volpop::VolumePopup,
     tray_pop: tray::TrayPopup,
-    license: license::License,
     net: net::Net,
     net_pop: net::NetPopup,
     osd: osd::Osd,
@@ -107,6 +105,9 @@ fn mtime() -> Option<SystemTime> {
         .and_then(|m| m.modified())
         .ok()
 }
+
+/// Where "Donate" in the right-click menu goes. cowbar is free; donations keep it going.
+const DONATE_URL: &str = "https://github.com/sponsors/pleas33";
 
 fn open_config() {
     let _ = std::process::Command::new("cmd")
@@ -271,7 +272,6 @@ impl Cowbar {
                 tray::start(cc.egui_ctx.clone());
                 tray::TrayPopup::default()
             },
-            license: license::License::start(cc.egui_ctx.clone()),
             net: net::Net::start(cc.egui_ctx.clone()),
             net_pop: net::NetPopup::default(),
             osd: osd::Osd::default(),
@@ -943,21 +943,6 @@ impl Cowbar {
             }
         }
 
-        // No license pill on the bar: the status is the last line of every right-click menu.
-        let lic = self.license.status();
-        self.ctx_menu.license_line = Some(match lic {
-            license::Status::Trial(d) => (
-                format!("trial: {d} day{} left", if d == 1 { "" } else { "s" }),
-                pal.subtext,
-            ),
-            license::Status::Locked => ("trial over: unlock cowbar".to_string(), pal.accent),
-            license::Status::Unlocked => ("License...".to_string(), pal.subtext),
-        });
-        // Once the trial is over, the reminder opens by itself at startup, at the bar's right end.
-        if lic == license::Status::Locked && self.license.take_nag() {
-            self.license.open_at(to_px(rect.right() - 4.0), popup_y, mon);
-        }
-
         // Tray: a small arrow that drops down the box of tray icons, like "Show hidden icons".
         {
             let open = self.tray_pop.open;
@@ -1567,7 +1552,6 @@ impl eframe::App for Cowbar {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         self.media.set_bars(self.mons.len());
-        self.license.show(&ctx, &pal);
         self.tray_pop.show(&ctx, &pal);
         self.osd_frame(&ctx, &pal);
         let ns = self.net.get();
@@ -1654,9 +1638,8 @@ impl eframe::App for Cowbar {
                     let (x, y, m) = self.ctx_menu.anchor();
                     self.themes.open_at(x, y, m);
                 }
-                popup::Action::License => {
-                    let (x, y, m) = self.ctx_menu.anchor();
-                    self.license.open_at(x, y, m);
+                popup::Action::Donate => {
+                    let _ = std::process::Command::new("explorer.exe").arg(DONATE_URL).spawn();
                 }
                 popup::Action::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             }
