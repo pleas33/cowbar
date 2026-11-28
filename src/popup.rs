@@ -26,6 +26,8 @@ pub enum Action {
     EditConfig,
     /// Open the themes panel (stock themes, your own, make / import / share).
     Themes,
+    /// Trial / license key window.
+    License,
     Quit,
 }
 

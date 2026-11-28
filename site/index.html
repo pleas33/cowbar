@@ -55,6 +55,14 @@
   .new li { margin: 3px 0; }
   .new li b { color: var(--text); font-weight: 600; }
   .empty { color: var(--dim); font-family: var(--mono); padding: 40px 0; }
+  .buy { margin: 26px 0 0; background: var(--panel); border: 1px solid var(--accent); border-radius: 10px;
+         padding: 18px 20px; display: flex; flex-wrap: wrap; gap: 18px 28px; align-items: center; }
+  .buy .price { font: 700 34px var(--mono); color: var(--accent); line-height: 1; }
+  .buy .price small { display: block; font: 12px var(--mono); color: var(--dim); margin-top: 6px; }
+  .buy .what { flex: 1 1 320px; color: var(--dim); font-size: 14px; }
+  .buy .what p { margin: 0 0 6px; }
+  .buy .what b { color: var(--text); font-weight: 600; }
+  .btn[aria-disabled="true"] { opacity: .55; cursor: default; pointer-events: none; }
 
   /* A miniature cowbar wearing the theme. Colors come from CSS variables set per card. */
   .mini { background: var(--b); border-bottom: 1px solid var(--s1); height: 40px; display: flex; align-items: center;
@@ -85,7 +93,26 @@
     <div class="actions">
       <a class="btn primary" href="https://github.com/pleas33/cowbar/issues/new?template=theme.yml">+ share your theme</a>
       <a class="btn" href="https://github.com/pleas33/cowbar/releases/latest">get cowbar 2.0.5</a>
+      <a class="btn" href="#buy">buy cowbar - $10</a>
+      <a class="btn" href="#donate">♥ donate</a>
     </div>
+    <section class="buy" id="buy" aria-label="Buy cowbar">
+      <div class="price">$10<small>one time</small></div>
+      <div class="what">
+        <p><b>Free for 14 days, and it keeps working after that.</b> Once the trial ends, cowbar shows a
+          reminder when it starts. Close it and carry on, or buy a key to make it go away for good.</p>
+        <p>Your key arrives by email. Right-click the bar → <kbd>License...</kbd>, paste it, done.</p>
+      </div>
+      <a class="btn primary" id="buy-btn" aria-disabled="true">buy - coming soon</a>
+    </section>
+    <section class="buy" id="donate" aria-label="Donate to cowbar">
+      <div class="price" style="color:#f5c2e7">♥<small>any amount</small></div>
+      <div class="what">
+        <p><b>Like cowbar? Chip in.</b> Donations keep it updated and free to try. Every bit helps,
+          whether or not you've bought a key.</p>
+      </div>
+      <a class="btn" id="donate-btn" aria-disabled="true">donate - coming soon</a>
+    </section>
     <section class="new" aria-label="What's new in cowbar 2.0">
       <h2>new in cowbar 2.0</h2>
       <ul>
@@ -112,10 +139,20 @@
   </div>
   <main class="grid" id="grid"><p class="empty">loading themes...</p></main>
 </div>
-<footer><div class="wrap">Themes are shared by the community and reviewed before they appear. cowbar is MIT licensed.</div></footer>
+<footer><div class="wrap">Themes are shared by the community and reviewed before they appear.</div></footer>
 <div class="toast" id="toast" role="status"></div>
 
 <script>
+// The Lemon Squeezy checkout. Empty until the product exists: the button then reads "coming soon".
+const BUY_URL = "";
+// Where donations go (a Lemon Squeezy pay-what-you-want product, Ko-fi, GitHub Sponsors...).
+const DONATE_URL = "https://github.com/sponsors/pleas33";
+for (const [id, url, label] of [["buy-btn", BUY_URL, "buy for $10"], ["donate-btn", DONATE_URL, "♥ donate"]]) {
+  if (!url) continue;
+  const b = document.getElementById(id);
+  b.href = url; b.textContent = label; b.removeAttribute("aria-disabled");
+}
+
 const FIELDS = ["base","surface0","surface1","text","subtext","accent","pink","red","yellow","green","teal","lavender"];
 const grid = document.getElementById("grid"), q = document.getElementById("q"), count = document.getElementById("count");
 let themes = [];

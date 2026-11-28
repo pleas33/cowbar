@@ -56,7 +56,13 @@ fn reg(args: &[&str]) -> bool {
         .unwrap_or(false)
 }
 
+/// The Store build's startup task id (StartupTask in the package manifest).
+const STORE_TASK: &str = "cowbarStartup";
+
 pub fn set(on: bool) -> Result<(), String> {
+    if cfg!(feature = "store") && windows::ApplicationModel::Package::Current().is_ok() {
+        return set_store_task(on);
+    }
     let full = format!(r"HKCU\{RUN_KEY}");
     let ok = if on {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -80,4 +86,20 @@ pub fn set(on: bool) -> Result<(), String> {
     } else {
         Err("could not update the startup entry".into())
     }
+}
+
+/// Inside a Store package the Run key is private to the package and does nothing; the package's
+/// own startup task is what Windows honors (and what Settings > Apps > Startup shows).
+fn set_store_task(on: bool) -> Result<(), String> {
+    use windows::ApplicationModel::StartupTask;
+    let fail = |e: windows::core::Error| format!("could not update the startup task: {}", e.message());
+    let task = StartupTask::GetAsync(&windows::core::HSTRING::from(STORE_TASK))
+        .and_then(|op| op.join())
+        .map_err(fail)?;
+    if on {
+        task.RequestEnableAsync().and_then(|op| op.join()).map_err(fail)?;
+    } else {
+        task.Disable().map_err(fail)?;
+    }
+    Ok(())
 }

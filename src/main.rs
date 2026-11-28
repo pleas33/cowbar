@@ -6,6 +6,7 @@ mod config;
 mod fullscreen;
 mod health;
 mod hotkey;
+mod license;
 mod media;
 mod menu;
 mod net;
@@ -82,6 +83,7 @@ struct Cowbar {
     picker: picker::OutputPicker,
     volpop: volpop::VolumePopup,
     tray_pop: tray::TrayPopup,
+    license: license::License,
     net: net::Net,
     net_pop: net::NetPopup,
     osd: osd::Osd,
@@ -191,7 +193,8 @@ impl Cowbar {
         };
         let docked_height = loaded.cfg.bar.height;
         let first_run = loaded.first_run;
-        let updater = update::Updater::start(cc.egui_ctx.clone(), loaded.cfg.update.check);
+        // The Store build is updated by the Store, never by itself.
+        let updater = update::Updater::start(cc.egui_ctx.clone(), loaded.cfg.update.check && !cfg!(feature = "store"));
         let mons = read_monitors();
         let mut guard = appbar::AppBarGuard::register(hwnd);
         appbar::take_over_taskbar(hwnd, loaded.cfg.bar.hide_taskbar);
@@ -233,6 +236,7 @@ impl Cowbar {
                 tray::start(cc.egui_ctx.clone());
                 tray::TrayPopup::default()
             },
+            license: license::License::start(cc.egui_ctx.clone()),
             net: net::Net::start(cc.egui_ctx.clone()),
             net_pop: net::NetPopup::default(),
             osd: osd::Osd::default(),
@@ -575,6 +579,7 @@ impl Cowbar {
                 vec![
                     ("Task Manager", popup::Action::TaskManager),
                     ("Edit config", popup::Action::EditConfig),
+                    ("License...", popup::Action::License),
                     ("Quit cowbar", popup::Action::Quit),
                 ],
             );
@@ -617,6 +622,7 @@ impl Cowbar {
                         ("Task Manager", popup::Action::TaskManager),
                         ("Edit config", popup::Action::EditConfig),
                         ("cowbar properties", popup::Action::Focus(-1)),
+                        ("License...", popup::Action::License),
                         ("Quit cowbar", popup::Action::Quit),
                     ],
                 );
@@ -901,6 +907,26 @@ impl Cowbar {
             let r = if matches!(ustate, update::State::Failed(_)) { r.on_hover_text(tip) } else { r };
             if r.clicked() {
                 self.updater.go(&ctx);
+            }
+        }
+
+        // Trial countdown, or the unlock pill once the trial is over.
+        let lic = self.license.status();
+        let lic_pill = match lic {
+            license::Status::Trial(d) => Some((format!("trial {d}d"), pal.surface0, pal.accent)),
+            license::Status::Locked => Some(("unlock cowbar".to_string(), pal.accent, pal.base)),
+            license::Status::Unlocked => None,
+        };
+        if let Some((txt, bg, fg)) = lic_pill {
+            let r = pill(&mut right, bg, radius, |ui| {
+                ui.label(RichText::new(txt).color(fg).strong());
+            })
+            .response
+            .interact(egui::Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+            // Once the trial is over, the reminder opens by itself under this pill at startup.
+            if r.clicked() || (lic == license::Status::Locked && self.license.take_nag()) {
+                self.license.open_at(to_px(r.rect.right()), popup_y, mon);
             }
         }
 
@@ -1513,6 +1539,7 @@ impl eframe::App for Cowbar {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         self.media.set_bars(self.mons.len());
+        self.license.show(&ctx, &pal);
         self.tray_pop.show(&ctx, &pal);
         self.osd_frame(&ctx, &pal);
         let ns = self.net.get();
@@ -1598,6 +1625,10 @@ impl eframe::App for Cowbar {
                 popup::Action::Themes => {
                     let (x, y, m) = self.ctx_menu.anchor();
                     self.themes.open_at(x, y, m);
+                }
+                popup::Action::License => {
+                    let (x, y, m) = self.ctx_menu.anchor();
+                    self.license.open_at(x, y, m);
                 }
                 popup::Action::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             }

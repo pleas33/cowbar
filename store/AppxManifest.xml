@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  cowbar's Microsoft Store package (MSIX). store\build.ps1 fills in the version and the identity.
+  The identity comes from Partner Center → your app → Product management → Product identity:
+  Package/Identity/Name, Package/Identity/Publisher and Package/Properties/PublisherDisplayName.
+-->
+<Package
+  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10"
+  xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  IgnorableNamespaces="uap uap10 desktop rescap">
+
+  <Identity Name="__IDENTITY_NAME__" Publisher="__PUBLISHER__" Version="__VERSION__"
+            ProcessorArchitecture="x64" />
+
+  <Properties>
+    <DisplayName>cowbar</DisplayName>
+    <PublisherDisplayName>__PUBLISHER_DISPLAY_NAME__</PublisherDisplayName>
+    <Logo>Assets\StoreLogo.png</Logo>
+  </Properties>
+
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.19041.0" MaxVersionTested="10.0.26100.0" />
+  </Dependencies>
+
+  <Resources>
+    <Resource Language="en-us" />
+  </Resources>
+
+  <Applications>
+    <Application Id="cowbar" Executable="cowbar.exe" EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements DisplayName="cowbar" Description="A waybar-style, themeable bar for Windows 11"
+                          BackgroundColor="transparent"
+                          Square150x150Logo="Assets\Square150x150Logo.png"
+                          Square44x44Logo="Assets\Square44x44Logo.png">
+        <uap:DefaultTile Wide310x150Logo="Assets\Wide310x150Logo.png" />
+      </uap:VisualElements>
+      <Extensions>
+        <!-- Start at login. Off until the welcome screen's "start with Windows" turns it on. -->
+        <desktop:Extension Category="windows.startupTask">
+          <desktop:StartupTask TaskId="cowbarStartup" Enabled="false" DisplayName="cowbar" />
+        </desktop:Extension>
+        <!-- Double-clicking a .cowtheme file installs the theme. -->
+        <uap:Extension Category="windows.fileTypeAssociation">
+          <uap:FileTypeAssociation Name="cowtheme">
+            <uap:SupportedFileTypes>
+              <uap:FileType>.cowtheme</uap:FileType>
+            </uap:SupportedFileTypes>
+            <uap:DisplayName>cowbar theme</uap:DisplayName>
+          </uap:FileTypeAssociation>
+        </uap:Extension>
+      </Extensions>
+    </Application>
+  </Applications>
+
+  <Capabilities>
+    <Capability Name="internetClient" />
+    <rescap:Capability Name="runFullTrust" />
+  </Capabilities>
+</Package>

@@ -50,6 +50,9 @@ Name: "{group}\Uninstall cowbar"; Filename: "{uninstallexe}"
 ; per-user HKCU entry would only cover whoever happened to install it).
 Root: HKLM; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; \
     ValueName: "cowbar"; ValueData: """{app}\cowbar.exe"""; Flags: uninsdeletevalue
+; Each install gets a new stamp, and cowbar restarts the 14-day trial when the stamp changes.
+Root: HKLM; Subkey: "Software\cowbar"; ValueType: string; ValueName: "InstallStamp"; \
+    ValueData: "{code:InstallStamp}"; Flags: uninsdeletekey
 ; Double-clicking a .cowtheme file (from the theme gallery, a chat, ...) installs it and switches
 ; to it. HKA is HKLM here, since Setup runs elevated.
 Root: HKA; Subkey: "Software\Classes\.cowtheme"; ValueType: string; ValueName: ""; \
@@ -101,6 +104,12 @@ Filename: "{sys}\msiexec.exe"; Parameters: "/x {code:OpenShellProductCode} /qn";
 Type: filesandordirs; Name: "{app}"
 
 [Code]
+// A new stamp on every install: cowbar starts a fresh trial when it sees one it hasn't seen.
+function InstallStamp(Param: String): String;
+begin
+  Result := GetDateTimeString('yyyymmddhhnnss', #0, #0);
+end;
+
 // Stop every running cowbar first (an older install, or a copy started from somewhere else),
 // so the new one isn't fighting a second bar over the Win key. Its watchdog puts the Windows
 // taskbar back in the meantime.
