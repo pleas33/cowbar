@@ -8,14 +8,14 @@
 //! closed, so the UI keeps running and nothing has to be re-created.
 use std::ffi::c_void;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use windows::Win32::Foundation::{HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GWL_EXSTYLE, GetClassNameW, GetWindowLongW, GetWindowRect,
+    EnumWindows, GWL_EXSTYLE, GetClassNameW, GetForegroundWindow, GetWindowLongW, GetWindowRect,
     GetWindowThreadProcessId, HWND_BOTTOM, HWND_TOPMOST, IsIconic, IsWindowVisible, SWP_NOACTIVATE,
     SWP_NOMOVE, SWP_NOSIZE, SetWindowPos, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
 };
@@ -28,8 +28,24 @@ static STARTED: AtomicBool = AtomicBool::new(false);
 /// Bar windows currently sunk behind a full-screen app, so nothing re-raises them meanwhile.
 static LOWERED: Mutex<Vec<isize>> = Mutex::new(Vec::new());
 
+/// A "peek" is on (since this hotkey::now_ms time; 0 = off): a Win tap in a full-screen app
+/// brings the bars back on top, so another open app is a click away.
+static PEEK_AT: AtomicU64 = AtomicU64::new(0);
+
 pub fn set_enabled(on: bool) {
     ENABLED.store(on, Ordering::SeqCst);
+}
+
+/// A lone Win tap: show the bars over a full-screen app. Called from the keyboard hook, so it only
+/// flips a flag; the watcher thread does the window work within a few dozen ms.
+pub fn peek() {
+    PEEK_AT.store(crate::hotkey::now_ms(), Ordering::SeqCst);
+}
+
+/// The peek ends when you're back in a full-screen app: the foreground window is one again, at
+/// least a second after the Win tap (right after it, the game may still have focus).
+fn peek_over(ms_since: u64, fg: Option<&Cand>, mons: &[Mon]) -> bool {
+    ms_since >= 1000 && fg.is_some_and(|w| qualifies(w) && mons.iter().any(|m| covers(&w.rect, m)))
 }
 
 /// True while `hwnd` is sunk behind a full-screen app; placement code must keep its z-order.
@@ -115,14 +131,20 @@ fn enumerate() -> Vec<Cand> {
 
 unsafe extern "system" fn collect(h: HWND, lp: LPARAM) -> BOOL {
     let v = unsafe { &mut *(lp.0 as *mut Vec<Cand>) };
+    if let Some(c) = cand_of(h) {
+        v.push(c);
+    }
+    BOOL(1)
+}
+
+/// What we know about window `h`, or None if it's invisible or gone.
+fn cand_of(h: HWND) -> Option<Cand> {
     unsafe {
         if !IsWindowVisible(h).as_bool() {
-            return BOOL(1);
+            return None;
         }
         let mut rect = RECT::default();
-        if GetWindowRect(h, &mut rect).is_err() {
-            return BOOL(1);
-        }
+        GetWindowRect(h, &mut rect).ok()?;
         let mut buf = [0u16; 128];
         let n = GetClassNameW(h, &mut buf);
         let class = if n > 0 {
@@ -134,7 +156,7 @@ unsafe extern "system" fn collect(h: HWND, lp: LPARAM) -> BOOL {
         let _ = DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut cloaked as *mut u32 as *mut c_void, 4);
         let mut pid = 0u32;
         GetWindowThreadProcessId(h, Some(&mut pid));
-        v.push(Cand {
+        Some(Cand {
             rect,
             class,
             ex_style: GetWindowLongW(h, GWL_EXSTYLE) as u32,
@@ -142,9 +164,8 @@ unsafe extern "system" fn collect(h: HWND, lp: LPARAM) -> BOOL {
             iconic: IsIconic(h).as_bool(),
             cloaked: cloaked != 0,
             ours: pid == GetCurrentProcessId(),
-        });
+        })
     }
-    BOOL(1)
 }
 
 fn set_lowered(h: HWND, lower: bool) {
@@ -179,14 +200,32 @@ pub fn start() {
     std::thread::spawn(move || {
         // Per monitor: the state last applied to its bar, or None if the bar window didn't exist yet.
         let mut applied: Vec<Option<bool>> = Vec::new();
+        let mut seen_peek = 0;
         loop {
-            std::thread::sleep(Duration::from_millis(300));
+            // Look every 300 ms, but answer a new peek (a Win tap) within 50.
+            for _ in 0..6 {
+                if PEEK_AT.load(Ordering::SeqCst) != seen_peek {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
             let on = ENABLED.load(Ordering::SeqCst);
             let mons = appbar::monitors();
             let wins = if on { enumerate() } else { Vec::new() };
+            let peek_at = PEEK_AT.load(Ordering::SeqCst);
+            seen_peek = peek_at;
+            let mut peeking = peek_at != 0;
+            if peeking {
+                let fg = cand_of(unsafe { GetForegroundWindow() });
+                if peek_over(crate::hotkey::now_ms().saturating_sub(peek_at), fg.as_ref(), &mons) {
+                    // Only clear the peek this pass saw; a newer Win tap keeps its own.
+                    let _ = PEEK_AT.compare_exchange(peek_at, 0, Ordering::SeqCst, Ordering::SeqCst);
+                    peeking = false;
+                }
+            }
             applied.resize(mons.len(), None);
             for (i, m) in mons.iter().enumerate() {
-                let want = on && is_fullscreen(m, &wins);
+                let want = on && !peeking && is_fullscreen(m, &wins);
                 if applied[i] == Some(want) {
                     continue;
                 }
@@ -248,6 +287,22 @@ mod tests {
 
     const M1: fn() -> Mon = || mon(0, 0, 2560, 1440);
     const M2: fn() -> Mon = || mon(2560, 0, 4480, 1080);
+
+    #[test]
+    fn a_peek_lasts_until_a_full_screen_app_has_focus_again() {
+        let mons = [mon(0, 0, 1920, 1080)];
+        let game = win("SDL_app", 0, 0, 1920, 1080);
+        let app = win("Chrome_WidgetWin_1", 100, 100, 900, 700);
+        let start = win("Windows.UI.Core.CoreWindow", 0, 0, 1920, 1080);
+        // Right after the tap the game still has focus: keep peeking.
+        assert!(!peek_over(200, Some(&game), &mons));
+        // Start or another app in front: keep peeking.
+        assert!(!peek_over(5000, Some(&start), &mons));
+        assert!(!peek_over(5000, Some(&app), &mons));
+        assert!(!peek_over(5000, None, &mons));
+        // Back in the game: the bars go behind it again.
+        assert!(peek_over(5000, Some(&game), &mons));
+    }
 
     #[test]
     fn a_window_covering_the_monitor_is_fullscreen() {

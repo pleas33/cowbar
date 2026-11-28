@@ -547,10 +547,16 @@ unsafe extern "system" fn proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                 if down && matches!(ev.vk, 0x5B | 0x5C) && !ev.win_held {
                     WIN_DOWN_MS.store(now_ms(), Ordering::Relaxed);
                 }
-                let d = {
+                let (d, lone_win) = {
                     let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
-                    decide(&mut st, cfg, ev)
+                    // A Win release with nothing pressed in between (decide resets the state).
+                    let lone = !ev.down && matches!(ev.vk, 0x5B | 0x5C) && !st.other && !st.swallowed_any;
+                    (decide(&mut st, cfg, ev), lone)
                 };
+                if lone_win {
+                    // In a full-screen game, bring the bars up too (only sets a flag: hook-safe).
+                    crate::fullscreen::peek();
+                }
                 if DEBUG.load(Ordering::Relaxed) && matches!(ev.vk, 0x5B | 0x5C | 0x20) {
                     debug(&format!(
                         "key vk={:#x} down={} win_held={} -> {:?}",

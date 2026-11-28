@@ -9,9 +9,10 @@
 //! key from some other product doesn't count. A valid license is re-checked about once a week,
 //! and stays good for OFFLINE_GRACE without reaching the API (a PC that's offline keeps working).
 //!
-//! The store and product ids are baked in at build time (COWBAR_LS_STORE_ID and
-//! COWBAR_LS_PRODUCT_ID, set by the release workflow). A build without them is a development
-//! build: always unlocked, no trial.
+//! The release workflow sets COWBAR_RELEASE, which turns the trial on, and bakes in the store and
+//! product ids (COWBAR_LS_STORE_ID and COWBAR_LS_PRODUCT_ID) once Lemon Squeezy is set up; until
+//! then only the master key unlocks. A build with neither is a development build: always
+//! unlocked, no trial.
 
 use std::os::windows::process::CommandExt;
 use std::sync::{Arc, Mutex};
@@ -56,9 +57,15 @@ fn product_id() -> Option<u64> {
     option_env!("COWBAR_LS_PRODUCT_ID").and_then(|s| s.trim().parse().ok())
 }
 
-/// A build that sells cowbar (the release build) rather than a development one.
-pub fn selling() -> bool {
+/// Lemon Squeezy is set up for this build, so keys can be checked.
+fn keys_on_sale() -> bool {
     store_id().is_some() && product_id().is_some()
+}
+
+/// A release build (the release workflow sets COWBAR_RELEASE), which runs the trial, rather than
+/// a development one.
+pub fn selling() -> bool {
+    option_env!("COWBAR_RELEASE").is_some_and(|v| !v.trim().is_empty()) || keys_on_sale()
 }
 
 fn now() -> u64 {
@@ -351,7 +358,7 @@ impl License {
                     (now().saturating_sub(s.saved.checked) >= RECHECK.as_secs()).then_some((key, inst))
                 });
                 if let Some((key, inst)) = due
-                    && selling()
+                    && keys_on_sale()
                     && let Ok(a) = post("validate", &[("license_key", &key), ("instance_id", &inst)])
                     && let Ok(mut s) = sh.lock()
                 {
@@ -412,6 +419,14 @@ impl License {
                 s.saved.checked = now();
                 save(&s.saved);
                 s.message = Some(("cowbar is unlocked - thank you!".into(), false));
+            }
+            ctx.request_repaint();
+            return;
+        }
+        // A release before Lemon Squeezy is set up: there's nothing to check other keys against.
+        if !keys_on_sale() {
+            if let Ok(mut s) = self.shared.lock() {
+                s.message = Some(("that key didn't work".into(), true));
             }
             ctx.request_repaint();
             return;
@@ -652,9 +667,8 @@ mod tests {
 
     #[test]
     fn development_builds_are_unlocked() {
-        // Tests are built without the store ids.
-        assert!(!selling());
-        assert_eq!(status_of(&Saved::default(), 0), Status::Unlocked);
+        // (Not selling() itself: the release workflow runs the tests with COWBAR_RELEASE set.)
+        assert_eq!(status_at(false, &Saved::default(), 0, 100 * DAY), Status::Unlocked);
     }
 
     #[test]

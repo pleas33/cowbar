@@ -13,8 +13,10 @@ env:
   OPENSHELL_FILE: OpenShellSetup_4_4_198.exe
   # SHA-256 of the official Open-Shell 4.4.198 setup, so a changed download fails the build.
   OPENSHELL_SHA256: A4D2D4459DE55B5E962BA2A14F7BB794170511649138173DFA72949837B48C3F
-  # Lemon Squeezy ids baked into the release build (src/license.rs). Without them the build is a
-  # development build: always unlocked, no trial.
+  # A release build runs the 14-day trial (src/license.rs).
+  COWBAR_RELEASE: "1"
+  # Lemon Squeezy ids baked into the release build, so bought keys can be checked. Until they're
+  # set as repo secrets, only the master key unlocks.
   COWBAR_LS_STORE_ID: ${{ secrets.COWBAR_LS_STORE_ID }}
   COWBAR_LS_PRODUCT_ID: ${{ secrets.COWBAR_LS_PRODUCT_ID }}
   COWBAR_BUY_URL: ${{ secrets.COWBAR_BUY_URL }}
@@ -26,15 +28,6 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-
-      - name: Require the license ids on a tagged release
-        if: startsWith(github.ref, 'refs/tags/v')
-        shell: pwsh
-        run: |
-          # A tagged release without them would ship unlocked with no trial.
-          if (-not $env:COWBAR_LS_STORE_ID -or -not $env:COWBAR_LS_PRODUCT_ID) {
-            throw "Set the COWBAR_LS_STORE_ID and COWBAR_LS_PRODUCT_ID repo secrets before releasing."
-          }
 
       - name: Build
         run: cargo build --release
