@@ -22,7 +22,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowExW, FindWindowW, GWL_STYLE, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect,
     HWND_TOPMOST, IsWindowVisible, SM_CXSCREEN, SM_CYSCREEN, SW_HIDE, SW_SHOWNA, SWP_FRAMECHANGED,
     SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos,
-    ShowWindow, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_SYSMENU, WS_THICKFRAME,
+    ShowWindow, ShowWindowAsync, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_SYSMENU, WS_THICKFRAME,
 };
 use windows::core::{BOOL, PCWSTR};
 
@@ -533,6 +533,10 @@ pub fn take_over_taskbar(owner: HWND, hide: bool) {
                     keep_hidden();
                 }
             });
+            // ... and the moment it does, hide it again: with a full-screen game on one monitor,
+            // Explorer re-showed the other monitor's taskbar ~7 times a second, and the 100 ms
+            // pass alone let each one flash. The pass above stays as a backstop.
+            std::thread::spawn(watch_taskbar_shows);
             if std::env::var_os("COWBAR_DEBUG").is_some() {
                 let after = SHAppBarMessage(ABM_GETSTATE, &mut data(owner)) as u32;
                 eprintln!(
@@ -569,12 +573,67 @@ fn hide_now() {
     let mut any = false;
     for_each_taskbar(|h| unsafe {
         if IsWindowVisible(h).as_bool() {
-            let _ = ShowWindow(h, SW_HIDE);
+            // Async: never wait on Explorer (it may be busy, or waiting on us).
+            let _ = ShowWindowAsync(h, SW_HIDE);
             any = true;
         }
     });
     if any {
         HID.store(true, Ordering::SeqCst);
+    }
+}
+
+/// Hide a taskbar window the instant Explorer shows it: a WinEvent hook for "window shown",
+/// on its own thread with its own message loop. Any process, so a restarted Explorer is covered.
+fn watch_taskbar_shows() {
+    use windows::Win32::UI::Accessibility::{
+        HWINEVENTHOOK, SetWinEventHook,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        DispatchMessageW, EVENT_OBJECT_SHOW, GetClassNameW, GetMessageW, MSG, OBJID_WINDOW,
+        WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
+    };
+
+    unsafe extern "system" fn on_show(
+        _: HWINEVENTHOOK,
+        _: u32,
+        hwnd: HWND,
+        id_object: i32,
+        id_child: i32,
+        _: u32,
+        _: u32,
+    ) {
+        if id_object != OBJID_WINDOW.0 || id_child != 0 || !HIDE.load(Ordering::SeqCst) {
+            return;
+        }
+        let mut buf = [0u16; 32];
+        let n = unsafe { GetClassNameW(hwnd, &mut buf) } as usize;
+        let class = String::from_utf16_lossy(&buf[..n.min(buf.len())]);
+        if TRAY_CLASSES.contains(&class.as_str()) && hwnd.0 as isize != crate::tray::our_window() {
+            unsafe {
+                let _ = ShowWindowAsync(hwnd, SW_HIDE);
+            }
+            HID.store(true, Ordering::SeqCst);
+        }
+    }
+
+    unsafe {
+        let hook = SetWinEventHook(
+            EVENT_OBJECT_SHOW,
+            EVENT_OBJECT_SHOW,
+            None,
+            Some(on_show),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+        );
+        if hook.is_invalid() {
+            return; // the 100 ms pass still keeps it hidden
+        }
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            DispatchMessageW(&msg);
+        }
     }
 }
 
