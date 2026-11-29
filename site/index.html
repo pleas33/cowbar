@@ -48,10 +48,12 @@
   .dots i { width: 16px; height: 16px; border-radius: 4px; border: 1px solid rgba(255,255,255,.08); }
   .row { display: flex; gap: 8px; }
   .row .btn { padding: 6px 11px; font-size: 13px; }
-  .new { margin: 26px 0 0; background: var(--panel); border: 1px solid var(--line); border-left: 3px solid var(--accent);
-         border-radius: 8px; padding: 14px 18px; }
+  .new { margin: 18px 0 0; background: var(--panel); border: 1px solid var(--line); border-left: 3px solid var(--accent);
+         border-radius: 8px; padding: 8px 14px; }
   .new h2 { font: 600 14px var(--mono); margin: 0 0 8px; color: var(--accent); }
   .new details + details { margin-top: 6px; }
+  .new details.all > details { margin-left: 14px; }
+  .new details.all > summary { color: var(--text); }
   .new summary { font: 600 14px var(--mono); color: var(--accent); cursor: pointer; list-style: none; }
   .new summary::-webkit-details-marker { display: none; }
   .new summary::before { content: "\25B8  "; color: var(--dim); }
@@ -109,6 +111,7 @@
       <a class="btn primary" href="https://github.com/sponsors/pleas33">♥ donate</a>
     </section>
     <section class="new" aria-label="What's new in cowbar">
+      <details class="all"><summary>what's new in cowbar 2.5.1</summary>
       <details><summary>new in cowbar 2.5</summary>
       <ul>
         <li><b>A calendar with reminders</b>: click the date on the bar for a month view. Add reminders (once, daily, weekly, monthly, yearly) and cowbar pops them up on time, with snooze. Never over a full-screen game.</li>
@@ -145,6 +148,7 @@
         <li><b>Every theme below comes built in</b>: right-click the bar → <kbd>Themes...</kbd>.</li>
         <li>Themes can set shape and motion too, with a new <kbd>[style]</kbd> section: corner radius, border, animation speed.</li>
       </ul>
+      </details>
       </details>
     </section>
     <div class="how">
