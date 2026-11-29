@@ -206,7 +206,7 @@
 // pages for emails don't pick them up. People see normal links.
 (() => {
   const at = String.fromCharCode(64);
-  const mails = [["t", "please.li"], ["123example00", "gmail.com"]].map(([u, d]) => u + at + d);
+  const mails = [["12347memory", "gmail.com"]].map(([u, d]) => u + at + d);
   document.getElementById("contact").innerHTML = mails.map(m => `<a href="mailto:${m}">${m}</a>`).join(" · ");
 })();
 
