@@ -54,19 +54,55 @@ enum Status {
     Next,
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq, Debug)]
 struct State {
     profile: usize,
     status: Status,
+    /// The PC's graphics when this was decided (see `fingerprint`). Empty in older files.
+    #[serde(default)]
+    gpus: String,
 }
 
-/// Which setup to start with, given what happened last time.
-fn pick(last: Option<State>) -> usize {
+/// Which setup to start with, given what happened last time and the graphics now. New graphics
+/// (a driver update, a new card) start over from the best setup: what failed before may work now.
+fn pick(last: Option<&State>, gpus: &str) -> usize {
     match last {
         None => 0,
-        Some(State { profile, status: Status::Trying }) => (profile + 1) % ORDER.len(),
-        Some(State { profile, .. }) => profile.min(ORDER.len() - 1),
+        Some(s) if s.gpus != gpus => 0,
+        Some(State { profile, status: Status::Trying, .. }) => (profile + 1) % ORDER.len(),
+        Some(State { profile, .. }) => (*profile).min(ORDER.len() - 1),
     }
+}
+
+/// The graphics adapters and their driver versions, e.g.
+/// "10de:2560 drv 32.0.15.6094; 8086:a7a0 drv 31.0.101.5186". Changes when a driver is updated
+/// or a card is added or swapped. Software adapters (WARP) are left out.
+fn fingerprint() -> String {
+    use windows::Win32::Graphics::Dxgi::{
+        CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIDevice, IDXGIFactory1,
+    };
+    use windows::core::Interface;
+    let mut parts = Vec::new();
+    unsafe {
+        let Ok(factory) = CreateDXGIFactory1::<IDXGIFactory1>() else { return String::new() };
+        let mut i = 0;
+        while let Ok(a) = factory.EnumAdapters1(i) {
+            i += 1;
+            let Ok(d) = a.GetDesc1() else { continue };
+            if d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0 {
+                continue;
+            }
+            // The user-mode driver version, packed as four 16-bit parts.
+            let drv = a.CheckInterfaceSupport(&IDXGIDevice::IID).map_or(String::from("?"), |v| {
+                let v = v as u64;
+                format!("{}.{}.{}.{}", v >> 48, (v >> 32) & 0xFFFF, (v >> 16) & 0xFFFF, v & 0xFFFF)
+            });
+            parts.push(format!("{:04x}:{:04x} drv {drv}", d.VendorId, d.DeviceId));
+        }
+    }
+    parts.sort();
+    parts.dedup();
+    parts.join("; ")
 }
 
 fn path() -> std::path::PathBuf {
@@ -88,6 +124,16 @@ fn save(s: State) {
 
 static CURRENT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 static CONFIRMED: AtomicBool = AtomicBool::new(false);
+/// This PC's graphics fingerprint, read once at startup.
+static GPUS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+fn gpus() -> String {
+    GPUS.get().cloned().unwrap_or_default()
+}
+
+fn save_as(profile: usize, status: Status) {
+    save(State { profile, status, gpus: gpus() });
+}
 
 /// The setup in use.
 pub fn current() -> Profile {
@@ -96,9 +142,10 @@ pub fn current() -> Profile {
 
 /// Choose the setup for this run, mark it as on trial, and start the startup timer.
 pub fn choose() -> Profile {
-    let idx = pick(load());
+    let _ = GPUS.set(fingerprint());
+    let idx = pick(load().as_ref(), &gpus());
     CURRENT.store(idx, Ordering::Relaxed);
-    save(State { profile: idx, status: Status::Trying });
+    save_as(idx, Status::Trying);
     std::thread::Builder::new()
         .name("cowbar-gfx-check".into())
         .spawn(|| {
@@ -114,7 +161,7 @@ pub fn choose() -> Profile {
 /// The bar has been drawing for a while: this setup works here.
 pub fn confirm() {
     if !CONFIRMED.swap(true, Ordering::SeqCst) {
-        save(State { profile: CURRENT.load(Ordering::Relaxed), status: Status::Ok });
+        save_as(CURRENT.load(Ordering::Relaxed), Status::Ok);
     }
 }
 
@@ -142,7 +189,7 @@ pub fn failed() -> bool {
         return false;
     }
     CONFIRMED.store(true, Ordering::SeqCst); // the startup timer has nothing left to do
-    save(State { profile: idx + 1, status: Status::Next });
+    save_as(idx + 1, Status::Next);
     if let Ok(exe) = std::env::current_exe() {
         let _ = std::process::Command::new(exe)
             .arg("--after")
@@ -214,21 +261,46 @@ pub fn native_options(profile: Profile, viewport: eframe::egui::ViewportBuilder)
 mod tests {
     use super::*;
 
+    const PC: &str = "10de:2560 drv 32.0.15.6094; 8086:a7a0 drv 31.0.101.5186";
+
+    fn st(profile: usize, status: Status) -> State {
+        State { profile, status, gpus: PC.into() }
+    }
+
     #[test]
     fn a_run_that_never_confirmed_moves_on() {
-        assert_eq!(pick(None), 0);
-        assert_eq!(pick(Some(State { profile: 0, status: Status::Trying })), 1);
-        assert_eq!(pick(Some(State { profile: 1, status: Status::Next })), 1);
-        assert_eq!(pick(Some(State { profile: 2, status: Status::Ok })), 2);
+        assert_eq!(pick(None, PC), 0);
+        assert_eq!(pick(Some(&st(0, Status::Trying)), PC), 1);
+        assert_eq!(pick(Some(&st(1, Status::Next)), PC), 1);
+        assert_eq!(pick(Some(&st(2, Status::Ok)), PC), 2);
         // Past the last one: start over rather than stay stuck.
-        assert_eq!(pick(Some(State { profile: 3, status: Status::Trying })), 0);
+        assert_eq!(pick(Some(&st(3, Status::Trying)), PC), 0);
+    }
+
+    #[test]
+    fn new_graphics_start_over_from_the_best_setup() {
+        // Settled on OpenGL, then the NVIDIA driver was updated.
+        let updated = "10de:2560 drv 32.0.15.7000; 8086:a7a0 drv 31.0.101.5186";
+        assert_eq!(pick(Some(&st(2, Status::Ok)), updated), 0);
+        // A file from 2.3.1 has no fingerprint: test again once.
+        let old = State { gpus: String::new(), ..st(2, Status::Ok) };
+        assert_eq!(pick(Some(&old), PC), 0);
     }
 
     #[test]
     fn the_state_file_round_trips() {
-        let s = State { profile: 2, status: Status::Next };
+        let s = st(2, Status::Next);
         let j = serde_json::to_string(&s).unwrap();
-        assert_eq!(j, r#"{"profile":2,"status":"next"}"#);
         assert_eq!(serde_json::from_str::<State>(&j).unwrap(), s);
+        let old: State = serde_json::from_str(r#"{"profile":1,"status":"ok"}"#).unwrap();
+        assert_eq!(old.gpus, "");
+    }
+
+    #[test]
+    fn this_pc_has_a_fingerprint() {
+        let f = fingerprint();
+        // CI machines have only the software adapter, which is left out: just no crash here.
+        assert!(f.is_empty() || f.contains("drv"), "{f}");
+        eprintln!("fingerprint: {f}");
     }
 }
