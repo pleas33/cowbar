@@ -146,6 +146,180 @@ pub fn exe_path(hwnd_raw: isize) -> Option<String> {
     }
 }
 
+/// Apps that keep a single window (launching them again only brings that one forward), and
+/// games, where a second copy is never wanted: no "New window" for these. Lower-case exe names.
+const ONE_WINDOW_APPS: &[&str] = &[
+    "spotify", "discord", "discordptb", "discordcanary", "steam", "steamwebhelper", "obs64",
+    "obs32", "slack", "teams", "ms-teams", "whatsapp", "telegram", "signal", "zoom", "skype",
+    "epicgameslauncher", "battle.net", "riotclientux", "riotclientservices", "leagueclientux",
+    "ea desktop", "eadesktop", "galaxyclient", "ubisoftconnect", "upc", "xboxapp", "gamebar",
+    "msedgewebview2", "applicationframehost", "systemsettings", "taskmgr", "cowbar",
+    "lghub", "steelseriesgg", "steelseriesggclient", "nvidia app", "nvcontainer", "cs2",
+    "javaw", "minecraft", "lunar client", "robloxplayerbeta", "fortniteclient-win64-shipping",
+    "valorant", "valorant-win64-shipping",
+];
+
+/// What "New window" opens. `Explorer` is a fresh File Explorer window.
+#[derive(Clone, PartialEq, Debug)]
+pub enum NewWindow {
+    Explorer,
+    Program(String),
+}
+
+/// What "New window" runs for an exe, or None where it doesn't make sense (a one-window app, a
+/// game, a Store app with no way to start it again). Pure, for testing; `alias` gives the path
+/// of a Store app's command alias (`%LOCALAPPDATA%\Microsoft\WindowsApps\<name>`) if it exists.
+fn new_window_for(exe: &str, alias: impl Fn(&str) -> Option<String>) -> Option<NewWindow> {
+    let lower = exe.to_lowercase();
+    let file = lower.rsplit('\\').next().unwrap_or(&lower);
+    let stem = file.strip_suffix(".exe").unwrap_or(file);
+    if ONE_WINDOW_APPS.contains(&stem) {
+        return None;
+    }
+    // Games from the usual libraries: one copy only.
+    if ["\\steamapps\\", "\\epic games\\", "\\riot games\\", "\\xboxgames\\"]
+        .iter()
+        .any(|d| lower.contains(d))
+    {
+        return None;
+    }
+    if stem == "explorer" {
+        return Some(NewWindow::Explorer);
+    }
+    // Store apps (Notepad, Terminal, ...) can't be run from their install folder; they're
+    // started through their command alias when they have one.
+    if lower.contains("\\windowsapps\\") {
+        let name = if stem == "windowsterminal" { "wt.exe" } else { file };
+        return alias(name).map(NewWindow::Program);
+    }
+    Some(NewWindow::Program(exe.to_string()))
+}
+
+/// What "New window" would open for the program behind `hwnd_raw`, if it makes sense for it.
+pub fn new_window_target(hwnd_raw: isize) -> Option<NewWindow> {
+    let exe = exe_path(hwnd_raw)?;
+    let dir = std::env::var_os("LOCALAPPDATA")
+        .map(|d| std::path::PathBuf::from(d).join("Microsoft").join("WindowsApps"));
+    new_window_for(&exe, |name| {
+        let p = dir.as_ref()?.join(name);
+        p.exists().then(|| p.to_string_lossy().into_owned())
+    })
+}
+
+/// Open another window of a program, the way a shortcut would: through Explorer, so it starts
+/// normally (not as a child of cowbar, and never with cowbar's rights).
+pub fn open_new_window(w: &NewWindow) {
+    let mut c = std::process::Command::new("explorer.exe");
+    if let NewWindow::Program(exe) = w {
+        c.arg(exe);
+    }
+    let _ = c.spawn();
+}
+
+const VK_CTRL: u16 = 0x11;
+const VK_SHIFT_: u16 = 0x10;
+
+/// The app's own "new tab" shortcut, for apps that have tabs: (modifiers, key).
+fn new_tab_keys_for(exe: &str) -> Option<(&'static [u16], u16)> {
+    let lower = exe.to_lowercase();
+    let file = lower.rsplit('\\').next().unwrap_or(&lower);
+    let stem = file.strip_suffix(".exe").unwrap_or(file);
+    const CTRL: &[u16] = &[VK_CTRL];
+    const CTRL_SHIFT: &[u16] = &[VK_CTRL, VK_SHIFT_];
+    match stem {
+        // File Explorer, browsers and Windows 11 Notepad: Ctrl+T.
+        "explorer" | "chrome" | "msedge" | "firefox" | "brave" | "opera" | "vivaldi" | "arc"
+        | "librewolf" | "waterfox" | "zen" | "floorp" | "notepad" => Some((CTRL, b'T' as u16)),
+        // Windows Terminal: Ctrl+Shift+T (a new tab with the default profile).
+        "windowsterminal" => Some((CTRL_SHIFT, b'T' as u16)),
+        // Editors whose "new tab" is a new file: Ctrl+N.
+        "code" | "code - insiders" | "cursor" | "notepad++" | "sublime_text" => Some((CTRL, b'N' as u16)),
+        _ => None,
+    }
+}
+
+/// Whether the program behind `hwnd_raw` has tabs cowbar knows how to open.
+pub fn has_new_tab(hwnd_raw: isize) -> bool {
+    exe_path(hwnd_raw).is_some_and(|e| new_tab_keys_for(&e).is_some())
+}
+
+/// Bring the window forward and press its app's "new tab" shortcut, as the user would.
+pub fn open_new_tab(hwnd_raw: isize) {
+    let Some((mods, key)) = exe_path(hwnd_raw).and_then(|e| new_tab_keys_for(&e)) else {
+        return;
+    };
+    std::thread::spawn(move || {
+        focus(hwnd_raw);
+        // Let the window take the foreground before the keys arrive.
+        for _ in 0..20 {
+            std::thread::sleep(std::time::Duration::from_millis(25));
+            if unsafe { GetForegroundWindow() }.0 as isize == hwnd_raw {
+                break;
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        if unsafe { GetForegroundWindow() }.0 as isize == hwnd_raw {
+            crate::hotkey::send_shortcut(mods, key);
+        }
+    });
+}
+
+#[cfg(test)]
+mod new_tab_tests {
+    use super::*;
+
+    #[test]
+    fn new_tab_uses_each_apps_own_shortcut() {
+        assert_eq!(new_tab_keys_for(r"C:\Windows\explorer.exe"), Some((&[VK_CTRL][..], b'T' as u16)));
+        assert_eq!(
+            new_tab_keys_for(r"C:\Program Files\Google\Chrome\Application\chrome.exe").map(|k| k.1),
+            Some(b'T' as u16)
+        );
+        assert_eq!(
+            new_tab_keys_for(r"C:\Program Files\WindowsApps\Microsoft.WindowsTerminal_1\WindowsTerminal.exe"),
+            Some((&[VK_CTRL, VK_SHIFT_][..], b'T' as u16))
+        );
+        assert_eq!(new_tab_keys_for(r"C:\Users\me\AppData\Roaming\Spotify\Spotify.exe"), None);
+    }
+}
+
+#[cfg(test)]
+mod new_window_tests {
+    use super::*;
+
+    fn pick(exe: &str) -> Option<NewWindow> {
+        new_window_for(exe, |name| {
+            ["notepad.exe", "wt.exe"]
+                .contains(&name)
+                .then(|| format!(r"C:\Users\me\AppData\Local\Microsoft\WindowsApps\{name}"))
+        })
+    }
+
+    #[test]
+    fn new_window_where_it_makes_sense() {
+        let chrome = r"C:\Program Files\Google\Chrome\Application\chrome.exe";
+        assert_eq!(pick(chrome), Some(NewWindow::Program(chrome.into())));
+        assert_eq!(pick(r"C:\Windows\explorer.exe"), Some(NewWindow::Explorer));
+        assert_eq!(
+            pick(r"C:\Program Files\WindowsApps\Microsoft.WindowsNotepad_11.0_x64\Notepad\Notepad.exe"),
+            Some(NewWindow::Program(r"C:\Users\me\AppData\Local\Microsoft\WindowsApps\notepad.exe".into()))
+        );
+        assert!(matches!(
+            pick(r"C:\Program Files\WindowsApps\Microsoft.WindowsTerminal_1.0\WindowsTerminal.exe"),
+            Some(NewWindow::Program(p)) if p.ends_with("wt.exe")
+        ));
+    }
+
+    #[test]
+    fn no_new_window_for_one_window_apps_and_games() {
+        assert_eq!(pick(r"C:\Users\me\AppData\Roaming\Spotify\Spotify.exe"), None);
+        assert_eq!(pick(r"C:\Users\me\AppData\Local\Discord\app-1.0\Discord.exe"), None);
+        assert_eq!(pick(r"D:\SteamLibrary\steamapps\common\Some Game\game.exe"), None);
+        // A Store app without a command alias can't be started again from here.
+        assert_eq!(pick(r"C:\Program Files\WindowsApps\Some.App_1.0\App.exe"), None);
+    }
+}
+
 /// The icon of an exe file, the same way the bar's running-app icons are fetched.
 pub fn icon_of_exe(path: &str) -> Option<IconImg> {
     let w: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();

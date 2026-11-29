@@ -135,6 +135,14 @@ fn title_bars(want: Option<Look>) {
         }
         next.insert(key, look);
     }
+    // Windows colored before that are now left alone (they turned out to draw their own title
+    // bar, e.g. once restored from minimized): hand their colors back to Windows.
+    for key in map.keys().filter(|k| !next.contains_key(k)) {
+        let h = HWND(*key as *mut c_void);
+        if unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindow(Some(h)) }.as_bool() && skipped(h) {
+            paint(h, COLOR_DEFAULT, COLOR_DEFAULT, COLOR_DEFAULT);
+        }
+    }
     *map = next;
 }
 
@@ -147,7 +155,38 @@ fn skipped(h: HWND) -> bool {
     let mut buf = [0u16; 64];
     let n = unsafe { GetClassNameW(h, &mut buf) };
     let class = String::from_utf16_lossy(&buf[..n.max(0) as usize]);
-    SKIP_CLASSES.contains(&class.as_str())
+    SKIP_CLASSES.contains(&class.as_str()) || draws_own_title_bar(h)
+}
+
+/// True if the window draws over its own title bar: tabs or toolbars up there (Notepad, File
+/// Explorer, Terminal, browsers, Settings...). A colored title bar would only show as a strip
+/// above them. Such a window's client area reaches (nearly) to the top of the window, while a
+/// normal one starts below the ~30 px caption.
+fn draws_own_title_bar(h: HWND) -> bool {
+    use windows::Win32::Foundation::{POINT, RECT};
+    use windows::Win32::Graphics::Gdi::ClientToScreen;
+    use windows::Win32::UI::HiDpi::GetDpiForWindow;
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsIconic};
+    unsafe {
+        if IsIconic(h).as_bool() {
+            return false; // no geometry while minimized: decided when it's restored
+        }
+        let mut wr = RECT::default();
+        if GetWindowRect(h, &mut wr).is_err() {
+            return false;
+        }
+        let mut pt = POINT::default();
+        if !ClientToScreen(h, &mut pt).as_bool() {
+            return false;
+        }
+        let dpi = GetDpiForWindow(h).max(96) as i32;
+        caption_gap_is_custom(pt.y - wr.top, dpi)
+    }
+}
+
+/// `gap`: pixels from the window's top edge to its client area.
+fn caption_gap_is_custom(gap: i32, dpi: i32) -> bool {
+    gap < 16 * dpi / 96
 }
 
 /// Visible windows of other programs that have a title bar.
@@ -391,5 +430,20 @@ mod tests {
     fn a_light_theme_turns_on_light_mode() {
         let p = crate::theme::preset("catppuccin-latte").unwrap();
         assert!(!Look::of(&p).dark);
+    }
+}
+
+#[cfg(test)]
+mod caption_tests {
+    use super::caption_gap_is_custom;
+
+    #[test]
+    fn tabbed_windows_are_told_apart_from_normal_title_bars() {
+        // Notepad/Explorer: client area starts at the top border (~1-8 px).
+        assert!(caption_gap_is_custom(1, 96));
+        assert!(caption_gap_is_custom(8, 144));
+        // A normal window: ~31 px of caption at 100%, ~46 at 150%.
+        assert!(!caption_gap_is_custom(31, 96));
+        assert!(!caption_gap_is_custom(46, 144));
     }
 }

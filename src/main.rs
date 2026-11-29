@@ -771,17 +771,20 @@ impl Cowbar {
                     self.hover = Some((t.clone(), to_px(rect.center().x), idx));
                 }
                 if resp.secondary_clicked() {
-                    self.ctx_menu.open_at(
-                        to_px(rect.left()),
-                        popup_y,
-                        mon,
-                        vec![
-                            ("Switch to", popup::Action::Focus(t.hwnd)),
-                            ("Pin to bar", popup::Action::Pin(t.hwnd)),
-                            ("Close window", popup::Action::CloseWindow(t.hwnd)),
-                            ("End process", popup::Action::EndProcess(t.hwnd)),
-                        ],
-                    );
+                    let mut items = vec![("Switch to", popup::Action::Focus(t.hwnd))];
+                    // Only where another window makes sense (not Spotify, Discord, games...).
+                    if tasks::has_new_tab(t.hwnd) {
+                        items.push(("New tab", popup::Action::NewTab(t.hwnd)));
+                    }
+                    if tasks::new_window_target(t.hwnd).is_some() {
+                        items.push(("New window", popup::Action::NewWindow(t.hwnd)));
+                    }
+                    items.extend([
+                        ("Pin to bar", popup::Action::Pin(t.hwnd)),
+                        ("Close window", popup::Action::CloseWindow(t.hwnd)),
+                        ("End process", popup::Action::EndProcess(t.hwnd)),
+                    ]);
+                    self.ctx_menu.open_at(to_px(rect.left()), popup_y, mon, items);
                 }
                 let p = left.painter();
                 if t.focused {
@@ -1651,6 +1654,13 @@ impl eframe::App for Cowbar {
                     }
                 }
                 popup::Action::Focus(h) => tasks::focus(h),
+                popup::Action::NewTab(h) => tasks::open_new_tab(h),
+                popup::Action::NewWindow(h) => {
+                    if let Some(w) = tasks::new_window_target(h) {
+                        tasks::open_new_window(&w);
+                        self.sampler.poke();
+                    }
+                }
                 popup::Action::Pin(h) => {
                     if let Some(exe) = tasks::exe_path(h) {
                         let name = std::path::Path::new(&exe)

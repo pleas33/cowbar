@@ -15,6 +15,10 @@ use crate::theme::Palette;
 #[derive(Clone, Copy, PartialEq)]
 pub enum Action {
     Focus(isize),
+    /// Open a new tab in this window (apps with tabs: Explorer, browsers, Notepad, Terminal...).
+    NewTab(isize),
+    /// Open another window of the program behind this window.
+    NewWindow(isize),
     EndProcess(isize),
     CloseWindow(isize),
     /// Pin the program behind this window to the bar.

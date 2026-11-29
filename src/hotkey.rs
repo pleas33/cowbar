@@ -19,7 +19,7 @@
 //!    after `WIN_STALE_MS` instead of turning the next keys typed into Win shortcuts.
 //!  * The hook callback never injects keys itself. It only decides, and hands any key injection to
 //!    a worker thread, so the callback returns at once and Windows never times the hook out.
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Mutex, OnceLock};
 
@@ -176,12 +176,15 @@ fn decide(st: &mut State, cfg: Cfg, ev: Ev) -> Decision {
         *st = State::default();
         // `ev.win_held` on a release: whether Windows has the key down (the OS key state is
         // updated after this hook runs).
-        let verdict = if !ev.win_held {
+        let verdict = if replayed {
+            // Windows got (or is about to get: the replay may still be queued, and this release
+            // then waits behind it) Win + another key: a combo, so the release can't open Start.
+            // Checked before `win_held`, which still says "up" while the replay is queued: this
+            // release must reach Windows or Win stays stuck down.
+            Verdict::Pass
+        } else if !ev.win_held {
             // Windows never saw this press: the release must not reach it either.
             if cfg.block_start { Verdict::Swallow } else { Verdict::Pass }
-        } else if replayed {
-            // Windows saw Win + another key: a combo, so the release can't open Start.
-            Verdict::Pass
         } else if swallowed_any || cfg.block_start {
             // Windows saw the press with nothing after it (block_start off with a cowbar combo,
             // or the hook missed the press): mask the release.
@@ -468,8 +471,17 @@ enum Inject {
     /// Press this Win key, then press `vk` (with its scan code and extended flag).
     Replay { win: u16, vk: u16, scan: u16, ext: bool },
     Lock,
+    /// The dummy mask key, pressed and released (see the swallowed Win press in `proc`).
+    Mask,
+    /// A real key event that arrived while earlier injections were still queued: sent in its
+    /// turn, so Windows sees every key in the order it was typed.
+    Key { vk: u16, scan: u16, up: bool, ext: bool },
 }
 static INJECT: OnceLock<Sender<Inject>> = OnceLock::new();
+/// Injections queued but not sent yet. While any are pending, real key events must not pass
+/// straight through: on a fast Win+E, the real E and Win releases would otherwise reach Windows
+/// before the replayed Win press, leaving Win stuck down and Start opening on a later release.
+static PENDING: AtomicU32 = AtomicU32::new(0);
 static WAKE: OnceLock<Sender<()>> = OnceLock::new();
 
 pub fn configure(win_space: bool, block_start: bool, app_keys: bool, desktop_keys: bool) {
@@ -583,7 +595,20 @@ fn send_replay(win: u16, vk: u16, scan: u16, ext: bool) {
 /// Hand work to the injection thread. False if it's gone, in which case the caller must let the
 /// real key through (or Win would stay stuck down, or the key would vanish).
 fn queue(job: Inject) -> bool {
-    INJECT.get().is_some_and(|tx| tx.send(job).is_ok())
+    PENDING.fetch_add(1, Ordering::SeqCst);
+    let ok = INJECT.get().is_some_and(|tx| tx.send(job).is_ok());
+    if !ok {
+        PENDING.fetch_sub(1, Ordering::SeqCst);
+    }
+    ok
+}
+
+/// Re-send a real key event with cowbar's marker (so the hook lets it through).
+fn send_key(vk: u16, scan: u16, up: bool, ext: bool) {
+    let inputs = [key_input_scan(vk, scan, up, ext)];
+    unsafe {
+        SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
+    }
 }
 
 pub fn start(ctx: eframe::egui::Context) {
@@ -606,7 +631,13 @@ pub fn start(ctx: eframe::egui::Context) {
                 Inject::Lock => unsafe {
                     let _ = windows::Win32::System::Shutdown::LockWorkStation();
                 },
+                Inject::Key { vk, scan, up, ext } => send_key(vk, scan, up, ext),
+                Inject::Mask => unsafe {
+                    let inputs = [key_input(MASK_VK, false, false), key_input(MASK_VK, true, false)];
+                    SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
+                },
             }
+            PENDING.fetch_sub(1, Ordering::SeqCst);
         }
     });
 
@@ -671,15 +702,25 @@ unsafe extern "system" fn proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                     shift_or_alt: held(VK_SHIFT.0) || held(VK_MENU.0),
                     t: k.time as u64,
                 };
-                let (d, lone_win) = {
+                let (d, lone_win, fresh) = {
                     let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
-                    if fresh_win_press(&st, &ev) {
+                    let fresh = fresh_win_press(&st, &ev);
+                    if fresh {
                         WIN_DOWN_MS.store(now_ms(), Ordering::Relaxed);
                     }
                     // A Win release with nothing pressed in between (decide resets the state).
                     let lone = !ev.down && is_win(ev.vk) && !st.other && !st.swallowed_any;
-                    (decide(&mut st, cfg, ev), lone)
+                    (decide(&mut st, cfg, ev), lone, fresh)
                 };
+                // Explorer can see the physical Win key even when this hook swallows it (seen
+                // right after closing a File Explorer window, when focus falls to Explorer's own
+                // desktop or taskbar): its Start then opens on the release. A dummy key right
+                // after the swallowed press makes that press look like part of a shortcut to
+                // anything watching the raw keyboard, and a shortcut never opens Start. Windows'
+                // own key state never had Win down, so the dummy key means nothing anywhere else.
+                if fresh && d.verdict == Verdict::Swallow && is_win(ev.vk) {
+                    let _ = queue(Inject::Mask);
+                }
                 if lone_win {
                     // In a full-screen game, bring the bars up too (only sets a flag: hook-safe).
                     crate::fullscreen::peek();
@@ -694,7 +735,19 @@ unsafe extern "system" fn proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                     dispatch(c);
                 }
                 match d.verdict {
-                    Verdict::Pass => {}
+                    Verdict::Pass => {
+                        // Earlier injections still on their way: this key waits its turn.
+                        if PENDING.load(Ordering::SeqCst) > 0
+                            && queue(Inject::Key {
+                                vk: k.vkCode as u16,
+                                scan: k.scanCode as u16,
+                                up,
+                                ext: k.flags.0 & 1 != 0,
+                            })
+                        {
+                            return LRESULT(1);
+                        }
+                    }
                     Verdict::Swallow => return LRESULT(1),
                     Verdict::MaskThenPass => {
                         if queue(Inject::MaskedWinUp(k.vkCode as u16)) {
@@ -793,6 +846,21 @@ mod tests {
         // From here Windows knows Win is down (the replay), so the rest passes through.
         assert_eq!(decide(&mut st, cfg(true), ev(E, false, true, false)).verdict, Verdict::Pass);
         let up = decide(&mut st, cfg(true), ev(LWIN, false, true, false));
+        assert_eq!((up.verdict, up.cmd), (Verdict::Pass, None));
+    }
+
+    #[test]
+    fn a_fast_win_e_releases_win_even_before_the_replay_lands() {
+        // The real E and Win releases reach the hook before the injection thread has sent the
+        // replayed Win press, so the OS still says Win is up. The release must still go to
+        // Windows (queued behind the replay), or Win stays stuck down and a later release
+        // opens Start.
+        let mut st = State::default();
+        decide(&mut st, cfg(true), ev(LWIN, true, false, false));
+        let e = decide(&mut st, cfg(true), ev(E, true, false, false));
+        assert_eq!(e.verdict, Verdict::ReplayWin(LWIN as u16));
+        assert_eq!(decide(&mut st, cfg(true), ev(E, false, false, false)).verdict, Verdict::Pass);
+        let up = decide(&mut st, cfg(true), ev(LWIN, false, false, false));
         assert_eq!((up.verdict, up.cmd), (Verdict::Pass, None));
     }
 
@@ -1043,5 +1111,17 @@ mod tests {
             let d = decide(&mut st, off, e);
             assert_eq!((d.verdict, d.cmd), (Verdict::Pass, None));
         }
+    }
+}
+
+/// Press a shortcut on behalf of the user (modifiers down, key, then everything up), marked as
+/// cowbar's own so this hook lets it through. Used by "New tab" on the bar's right-click menu.
+pub fn send_shortcut(mods: &[u16], key: u16) {
+    let mut inputs: Vec<INPUT> = mods.iter().map(|m| key_input(*m, false, false)).collect();
+    inputs.push(key_input(key, false, false));
+    inputs.push(key_input(key, true, false));
+    inputs.extend(mods.iter().rev().map(|m| key_input(*m, true, false)));
+    unsafe {
+        SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
     }
 }
