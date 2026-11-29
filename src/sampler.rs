@@ -150,8 +150,18 @@ fn run(
         }
         let _ = &mut last_desktop_toggle_guard;
 
+        let changed;
         {
             let mut g = latest.lock().unwrap_or_else(|e| e.into_inner());
+            // Nothing new: don't wake the UI (redrawing the bar 4 times a second costs CPU).
+            changed = !new_icons.is_empty()
+                || g.tasks != tasks_now
+                || g.desks != desks
+                || g.desktop_up != desktop_up
+                || g.vol != slow.3
+                || g.cpu != slow.0
+                || g.cpu_mhz != slow.4
+                || g.used_gb != slow.1;
             let mut keep_icons = std::mem::take(&mut g.new_icons);
             keep_icons.extend(new_icons);
             *g = Snapshot {
@@ -166,8 +176,10 @@ fn run(
                 new_icons: keep_icons,
             };
         }
-        generation.fetch_add(1, Ordering::SeqCst);
-        ctx.request_repaint();
+        if changed {
+            generation.fetch_add(1, Ordering::SeqCst);
+            ctx.request_repaint();
+        }
     }
 }
 

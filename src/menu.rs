@@ -488,6 +488,8 @@ pub struct Menu {
     pub open: bool,
     /// The monitor the menu opens on.
     pub mon: Mon,
+    /// The account chip in the power row (`[launcher] show_account`).
+    pub show_account: bool,
     query: String,
     entries: Vec<Entry>,
     pins: Vec<String>,
@@ -707,7 +709,6 @@ fn launch(kind: &Kind) {
 
 /// Windows only lets the process that last got input take the foreground.
 fn grab_focus() {
-    use windows::Win32::UI::Input::KeyboardAndMouse::{KEYEVENTF_KEYUP, keybd_event};
     use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, SetForegroundWindow};
     use windows::core::PCWSTR;
     let title: Vec<u16> = "cowbar-menu"
@@ -721,10 +722,21 @@ fn grab_focus() {
         if h.0.is_null() {
             return;
         }
-        // 0xE8 is an unassigned virtual key; the hook ignores events carrying this tag.
-        keybd_event(0xE8, 0, Default::default(), 0x00C0_FFEE);
-        keybd_event(0xE8, 0, KEYEVENTF_KEYUP, 0x00C0_FFEE);
+        // Join the focused app's input for a moment, which lets this window take the foreground.
+        // (No fake key presses: a stream of them right after a Win tap gets Windows' Start to
+        // open on its own.)
+        use windows::Win32::System::Threading::GetCurrentThreadId;
+        use windows::Win32::UI::WindowsAndMessaging::{BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId};
+        let fg = GetForegroundWindow();
+        let fg_thread = GetWindowThreadProcessId(fg, None);
+        let me = GetCurrentThreadId();
+        let joined = fg_thread != 0 && fg_thread != me
+            && windows::Win32::System::Threading::AttachThreadInput(fg_thread, me, true).as_bool();
+        let _ = BringWindowToTop(h);
         let _ = SetForegroundWindow(h);
+        if joined {
+            let _ = windows::Win32::System::Threading::AttachThreadInput(fg_thread, me, false);
+        }
     }
 }
 
@@ -770,8 +782,28 @@ fn power(action: &str) {
         "sleep" => run("rundll32.exe", &["powrprof.dll,SetSuspendState", "0,1,0"]),
         "restart" => run("shutdown.exe", &["/r", "/t", "0"]),
         "shutdown" => run("shutdown.exe", &["/s", "/t", "0"]),
+        "account" => {
+            let _ = std::process::Command::new("explorer.exe").arg("ms-settings:yourinfo").spawn();
+        }
         _ => {}
     }
+}
+
+/// The signed-in account's display name (a Microsoft account's full name), else the user name.
+fn account_name() -> String {
+    static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    NAME.get_or_init(|| {
+        use windows::Win32::Security::Authentication::Identity::{GetUserNameExW, NameDisplay};
+        let mut buf = [0u16; 256];
+        let mut len = buf.len() as u32;
+        let ok = unsafe { GetUserNameExW(NameDisplay, Some(windows::core::PWSTR(buf.as_mut_ptr())), &mut len) };
+        if ok && len > 0 {
+            String::from_utf16_lossy(&buf[..len as usize])
+        } else {
+            std::env::var("USERNAME").unwrap_or_default()
+        }
+    })
+    .clone()
 }
 
 impl Menu {
@@ -1202,7 +1234,39 @@ impl Menu {
                     .max_rect(row_rect)
                     .layout(egui::Layout::left_to_right(egui::Align::Center)),
             );
-            let w = (row_rect.width() - 3.0 * 6.0) / 4.0;
+            let mut avail = row_rect.width();
+            if self.show_account {
+                // Your account: a letter in a circle and the name. Click: Windows' account page.
+                let name = account_name();
+                let aw = 138.0;
+                avail -= aw + 6.0;
+                let (rc, resp) = prow.allocate_exact_size(egui::vec2(aw, 28.0), Sense::click());
+                if resp.hovered() {
+                    prow.painter().rect_filled(rc, 3.0, pal.surface0);
+                }
+                let c = egui::pos2(rc.left() + 14.0, rc.center().y);
+                prow.painter().circle_filled(c, 10.0, pal.surface1);
+                let initial: String = name.chars().next().map(|ch| ch.to_uppercase().collect()).unwrap_or_default();
+                prow.painter().text(c, Align2::CENTER_CENTER, initial, FontId::monospace(12.0), pal.text);
+                let max = 13;
+                let shown = if name.chars().count() > max {
+                    format!("{}…", name.chars().take(max - 1).collect::<String>())
+                } else {
+                    name.clone()
+                };
+                prow.painter().text(
+                    egui::pos2(rc.left() + 30.0, rc.center().y),
+                    Align2::LEFT_CENTER,
+                    shown,
+                    FontId::monospace(12.0),
+                    pal.text,
+                );
+                if resp.on_hover_text(&name).clicked() {
+                    act = Some("account");
+                }
+                prow.add_space(6.0);
+            }
+            let w = (avail - 3.0 * 6.0) / 4.0;
             for (key, label, col) in [
                 ("lock", "Lock", pal.teal),
                 ("sleep", "Sleep", pal.lavender),

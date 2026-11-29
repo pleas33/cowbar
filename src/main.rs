@@ -3,6 +3,7 @@
 mod anim;
 mod appbar;
 mod appvol;
+mod startblock;
 mod browser;
 mod attention;
 mod audio;
@@ -232,6 +233,10 @@ impl Cowbar {
         // The Store build is updated by the Store, never by itself.
         let updater = update::Updater::start(cc.egui_ctx.clone(), loaded.cfg.update.check && !cfg!(feature = "store"));
         let mons = read_monitors();
+        appbar::set_bottom(loaded.cfg.bar.position == "bottom");
+        if loaded.cfg.bar.move_taskbar {
+            std::thread::spawn(|| appbar::move_taskbar_to_match());
+        }
         let mut guard = appbar::AppBarGuard::register(hwnd);
         appbar::take_over_taskbar(hwnd, loaded.cfg.bar.hide_taskbar);
         let primary_h = docked_height;
@@ -318,6 +323,7 @@ impl Cowbar {
         hotkey::start(cc.egui_ctx.clone());
         startguard::set_enabled(me.loaded.cfg.launcher.block_start);
         startguard::start();
+        theme::refresh_gallery();
         health::register_ui_thread();
         health::start();
         fullscreen::set_enabled(me.loaded.cfg.bar.hide_in_fullscreen);
@@ -332,6 +338,12 @@ impl Cowbar {
             return;
         }
         self.cfg_checked = Instant::now();
+        // A newer theme gallery arrived from the site: re-read, in case the theme in use changed.
+        static GALLERY_SEEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let g = theme::gallery_generation();
+        if GALLERY_SEEN.swap(g, std::sync::atomic::Ordering::Relaxed) != g {
+            self.cfg_mtime = None;
+        }
         let now = mtime();
         if now == self.cfg_mtime {
             return;
@@ -344,6 +356,15 @@ impl Cowbar {
                 self.apply_style(ctx);
                 self.scripts.apply(&self.loaded.cfg.custom, ctx);
                 appbar::set_hide(self.loaded.cfg.bar.hide_taskbar);
+                let bottom = self.loaded.cfg.bar.position == "bottom";
+                if bottom != appbar::is_bottom() {
+                    appbar::set_bottom(bottom);
+                    self.guard.place_on(self.mons[0], self.docked_height);
+                    self.guards.clear();
+                    if self.loaded.cfg.bar.move_taskbar {
+                        std::thread::spawn(|| appbar::move_taskbar_to_match());
+                    }
+                }
                 fullscreen::set_enabled(self.loaded.cfg.bar.hide_in_fullscreen);
                 startguard::set_enabled(self.loaded.cfg.launcher.block_start);
                 hotkey::set_media_keys(self.loaded.cfg.osd.enabled);
@@ -711,8 +732,12 @@ impl Cowbar {
                 let resp = resp
                     .on_hover_cursor(egui::CursorIcon::PointingHand);
                 let p = left.painter();
+                // The hover box fades in and out (a quick 0.12 s) instead of snapping.
+                let fade = left.ctx().animate_bool_with_time(resp.id.with("pin-hover"), resp.hovered(), 0.12);
+                if fade > 0.0 {
+                    p.rect_filled(rect, radius, pal.surface0.gamma_multiply(0.6 * fade));
+                }
                 if resp.hovered() {
-                    p.rect_filled(rect, radius, pal.surface0.gamma_multiply(0.6));
                     if !self.ctx_menu.open {
                         self.pin_hover = Some((pin.name.clone(), to_px(rect.center().x), idx));
                     }
@@ -1565,8 +1590,18 @@ fn marquee(ui: &mut egui::Ui, text: &str, max_chars: usize, color: egui::Color32
     );
     let painter = ui.painter().with_clip_rect(rect);
     let overflow = full.size().x - rect.width();
+    if overflow > 1.0 && !resp.hovered() {
+        // Too long: cut off with "…", and it scrolls only under the mouse (scrolling all the time
+        // meant redrawing the bar 20 times a second, the bar's biggest idle CPU cost).
+        // Monospace: every letter is one cell wide.
+        let fit = ((rect.width() / cell) as usize).saturating_sub(1);
+        let cut: String = text.chars().take(fit).collect();
+        let g = ui.fonts_mut(|f| f.layout_no_wrap(format!("{}…", cut.trim_end()), font.clone(), color));
+        painter.galley(egui::pos2(rect.min.x, rect.center().y - g.size().y / 2.0), g, color);
+        return resp;
+    }
     let x = if overflow > 1.0 {
-        // 1.5s pause, then scroll at 30px/s to the end, pause, and jump back.
+        // Under the mouse: 1.5s pause, then scroll at 30px/s to the end, pause, and jump back.
         let t = ui.input(|i| i.time) as f32;
         let gap = 24.0;
         let cycle_len = full.size().x + gap;
@@ -1574,7 +1609,9 @@ fn marquee(ui: &mut egui::Ui, text: &str, max_chars: usize, color: egui::Color32
         let run = cycle_len / 30.0;
         let p = t % (pause + run);
         let off = if p < pause { 0.0 } else { (p - pause) * 30.0 };
-        ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+        // Still during the pause; 20 frames a second while moving is smooth enough at 30px/s.
+        let wait = if p < pause { ((pause - p) * 1000.0) as u64 } else { 50 };
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(wait.max(16)));
         // Draw twice so the text wraps around seamlessly.
         painter.galley(egui::pos2(rect.min.x + cycle_len - off, rect.center().y - full.size().y / 2.0), full.clone(), color);
         rect.min.x - off
@@ -1588,6 +1625,27 @@ fn marquee(ui: &mut egui::Ui, text: &str, max_chars: usize, color: egui::Color32
 impl eframe::App for Cowbar {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if std::env::var_os("COWBAR_FPS").is_some() {
+            // Frames per 5 s and what asked for them (for hunting down idle CPU use).
+            static FRAMES: std::sync::Mutex<(u32, Option<Instant>, Vec<String>)> = std::sync::Mutex::new((0, None, Vec::new()));
+            let mut g = FRAMES.lock().unwrap();
+            g.0 += 1;
+            for c in ctx.repaint_causes() {
+                g.2.push(format!("{c}"));
+            }
+            let t = *g.1.get_or_insert_with(Instant::now);
+            if t.elapsed() >= Duration::from_secs(5) {
+                let mut counts: HashMap<String, u32> = HashMap::new();
+                for c in g.2.drain(..) {
+                    *counts.entry(c).or_default() += 1;
+                }
+                let mut v: Vec<_> = counts.into_iter().collect();
+                v.sort_by(|a, b| b.1.cmp(&a.1));
+                eprintln!("cowbar fps: {} frames in 5s; causes: {:?}", g.0, &v[..v.len().min(6)]);
+                g.0 = 0;
+                g.1 = Some(Instant::now());
+            }
+        }
         health::beat();
         gfx::frame();
         self.adopt_snapshot(&ctx);
@@ -1639,7 +1697,11 @@ impl eframe::App for Cowbar {
             self.sampler.poke();
         }
         self.check_config(&ctx);
-        ctx.request_repaint_after(Duration::from_millis(500));
+        // Wake once a second, just after the clock ticks over, instead of twice a second.
+        let into_sec = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.subsec_millis() as u64);
+        ctx.request_repaint_after(Duration::from_millis(1005 - into_sec));
 
         // A theme being hovered or edited in the themes panel previews on the bar.
         let pal = self.themes.preview().unwrap_or(self.loaded.pal);
@@ -1683,7 +1745,10 @@ impl eframe::App for Cowbar {
                 .with_taskbar(false)
                 .with_always_on_top()
                 .with_active(false)
-                .with_position(egui::pos2(mon.left as f32 / s, mon.top as f32 / s))
+                .with_position(egui::pos2(
+                    mon.left as f32 / s,
+                    (if appbar::is_bottom() { mon.bottom - bar_h } else { mon.top }) as f32 / s,
+                ))
                 .with_inner_size([mon.width() as f32 / s, bar_h as f32 / s]);
             ctx.show_viewport_immediate(ViewportId::from_hash_of(title), builder, |ui, _| {
                 self.draw_bar(ui, idx, pal, &cfg);
@@ -1694,6 +1759,7 @@ impl eframe::App for Cowbar {
         let ppp = ctx.pixels_per_point();
         let primary_h = self.bar_h_px(self.mons[0]);
         let menu_h = self.bar_h_px(self.menu.mon);
+        self.menu.show_account = cfg.launcher.show_account;
         self.menu.show(&ctx, menu_h, &pal);
         startguard::set_menu_open(self.menu.open);
         let real_pal = self.loaded.pal;

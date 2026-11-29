@@ -156,7 +156,7 @@ fn title_bars(want: Option<Look>) {
 /// Windows whose title bar is left alone.
 const SKIP_CLASSES: &[&str] = &["CabinetWClass"];
 
-fn skipped(h: HWND) -> bool {
+pub fn skipped(h: HWND) -> bool {
     let mut buf = [0u16; 64];
     let n = unsafe { GetClassNameW(h, &mut buf) };
     let class = String::from_utf16_lossy(&buf[..n.max(0) as usize]);

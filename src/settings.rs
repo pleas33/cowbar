@@ -58,6 +58,8 @@ const DATE_FORMATS: &[(&str, &str)] = &[
     ("", "no date"),
 ];
 const TIME_FORMATS: &[(&str, &str)] = &[("%I:%M %p", "{now}  (12 hour)"), ("%H:%M", "{now}  (24 hour, military)")];
+const POSITIONS: &[(&str, &str)] = &[("top", "Top"), ("bottom", "Bottom")];
+
 const CPU_STYLES: &[(&str, &str)] = &[
     ("full", "CPU 23%"),
     ("bare", "23%"),
@@ -96,16 +98,32 @@ const RAM_STYLES: &[(&str, &str)] = &[
 ];
 
 const SECTIONS: &[Section] = &[
+    // The newest settings in one place (each is also in its own section below).
+    Section {
+        name: "New",
+        blurb: "What's new lately. Each of these is also in its own section.",
+        links: &[],
+        settings: &[
+            s("bar", "position", "Bar position", "Which edge of the screen the bar sits on. Menus and pop-ups open toward the middle.", Kind::Choice(POSITIONS)),
+            s("bar", "move_taskbar", "  · move Windows' taskbar too", "Windows' own taskbar (kept hidden) moves to the same edge, so windows minimize toward the bar. Explorer restarts once when the edge changes.", Kind::Bool),
+            s("launcher", "block_start", "Win opens cowbar's menu", "Windows' Start menu never opens while cowbar runs (not even for a moment): the Win key and Ctrl+Esc open cowbar's menu. Every Win shortcut (Win+E, Win+Shift+S, ...) still works.", Kind::Bool),
+            s("launcher", "show_account", "Show my account in the menu", "Your Windows account name at the bottom of cowbar's menu, like Windows' Start. Click it for your account settings.", Kind::Bool),
+            s("bar", "no_transparency", "No see-through \"Mica\" effect", "Windows 11 lets a blurred, tinted wallpaper show through the tabs and title area of the window in front. On: that turns solid. Your own setting comes back when this is off or cowbar is uninstalled.", Kind::Bool),
+            s("launcher", "browser", "Browser for links and searches", "Where cowbar opens web searches, AI questions and links. Auto = your Windows default browser, never Edge.", Kind::Choice(BROWSERS)),
+            s("launcher", "ai_search", "Ask AI in the menu", "Under the web search, a second row asks an AI about what you typed, in your browser.", Kind::Choice(AI_ENGINES)),
+            s("launcher", "win_x", "Win+X opens cowbar's tools menu", "Win+X shows cowbar's own version of Windows' power-user menu in your theme. Off = Windows' own Win+X menu.", Kind::Bool),
+            s("tasks", "theme_icons", "Theme the app icons (beta)", "Draws every program icon on the bar in one color from your theme, so the whole bar matches.", Kind::Bool),
+            s("tasks", "front_in_color", "App in front keeps its colors", "With themed icons on, the program you're using shows its normal full-color icon.", Kind::Bool),
+            s("tasks", "attention", "Highlight apps that want attention", "When a program flashes for attention, its icon gets a highlight square until you open it.", Kind::Bool),
+            s("volume", "keys_media_only", "Volume keys change the music only", "The volume keys change only the app that's playing music, so your game keeps its volume.", Kind::Bool),
+        ],
+    },
     Section {
         name: "Look",
         blurb: "How the bar looks. Colors come from the theme.",
         links: &[("Themes...", Link::Themes)],
         settings: &[
-            s("bar", "height", "Bar height", "How tall the bar is, in pixels. Takes effect after restarting cowbar.", Kind::Int { min: 16, max: 120 }),
-            s("bar", "radius", "Pill rounding", "How round the corners of the pills are. 0 = square.", Kind::Int { min: 0, max: 16 }),
             s("bar", "border", "Line under the bar", "A thin line along the bottom edge of the bar.", Kind::Bool),
-            s("bar", "font", "Font", "A font file name from C:\\Windows\\Fonts (like CascadiaMono.ttf or segoeui.ttf), or a full path to one.", Kind::Text { hint: "CascadiaMono.ttf" }),
-            s("bar", "font_size", "Font size", "Size of the text on the bar.", Kind::Float { min: 6.0, max: 48.0, step: 0.5 }),
             s("launcher", "label", "Menu button text", "The word on the button at the far left that opens cowbar's menu.", Kind::Text { hint: "cowbar" }),
             s("bar", "match_windows", "Windows matches the theme", "Windows follows the cowbar theme (the three switches below pick which parts). Off: your own Windows colors come back.", Kind::Bool),
             s("bar", "match_title_bars", "  · other apps' title bars", "Programs with a normal Windows title bar get the theme's colors on it.", Kind::Bool),
@@ -121,10 +139,11 @@ const SECTIONS: &[Section] = &[
         links: &[],
         settings: &[
             s("bar", "all_monitors", "A bar on every monitor", "Off = only on the main monitor.", Kind::Bool),
+            s("bar", "position", "Bar position", "Which edge of the screen the bar sits on. Menus and pop-ups open toward the middle.", Kind::Choice(POSITIONS)),
+            s("bar", "move_taskbar", "  · move Windows' taskbar too", "Windows' own taskbar (kept hidden) moves to the same edge, so windows minimize toward the bar. Explorer restarts once when the edge changes.", Kind::Bool),
             s("bar", "hide_taskbar", "Hide the Windows taskbar", "Keeps the Windows taskbar hidden completely, so it can't pop up when the mouse touches the screen edge. Off = it uses Windows' own auto-hide.", Kind::Bool),
             s("bar", "hide_in_fullscreen", "Hide behind full-screen apps", "Games and full-screen video cover the bar. Tap Win in a game to bring it up for a moment.", Kind::Bool),
             s("tasks", "enabled", "Open programs", "Icons of your open programs on the left of the bar.", Kind::Bool),
-            s("tasks", "icon_size", "Program icon size", "Size of those icons, in pixels.", Kind::Float { min: 8.0, max: 64.0, step: 1.0 }),
             s("tasks", "attention", "Highlight apps that want attention", "When a program flashes for attention (a new Discord message, a finished download, ...), its icon gets a highlight square until you open it.", Kind::Bool),
             s("tasks", "theme_icons", "Theme the app icons (beta)", "Draws every program icon on the bar in one color from your theme (the app in front in the accent color), so the whole bar matches. Beta: some icons may look plain.", Kind::Bool),
             s("tasks", "hover_names", "Name tags on pinned apps", "Point at a pinned app on the bar and a small tag with its name shows right under it. (Open programs show their window preview instead.)", Kind::Bool),
@@ -151,7 +170,6 @@ const SECTIONS: &[Section] = &[
         links: &[],
         settings: &[
             s("media", "enabled", "Now playing", "What's playing (Spotify, a browser, ...) with back / play / next.", Kind::Bool),
-            s("media", "max_chars", "Now playing length", "Longest song title shown before it's cut short.", Kind::Int { min: 10, max: 80 }),
             s("cpu", "enabled", "CPU", "How busy the processor is.", Kind::Bool),
             s("cpu", "style", "CPU style", "How the CPU pill reads. Clicking the pill also cycles through these.", Kind::Choice(CPU_STYLES)),
             s("ram", "enabled", "Memory", "How much memory is in use.", Kind::Bool),
@@ -166,16 +184,31 @@ const SECTIONS: &[Section] = &[
         blurb: "The Win key and shortcuts.",
         links: &[],
         settings: &[
-            s("launcher", "block_start", "Win opens cowbar's menu", "A tap of the Win key opens cowbar's menu instead of the Windows Start menu. Every Win shortcut (Win+E, Win+Shift+S, ...) still works.", Kind::Bool),
+            s("launcher", "block_start", "Win opens cowbar's menu", "Windows' Start menu never opens while cowbar runs (not even for a moment): the Win key and Ctrl+Esc open cowbar's menu. Every Win shortcut (Win+E, Win+Shift+S, ...) still works.", Kind::Bool),
             s("launcher", "web_search", "Web search in the menu", "Type in cowbar's menu and the last result searches the web in your default browser (it's picked straight away when nothing on your PC matches). Start with ? to always search the web.", Kind::Choice(WEB_ENGINES)),
             s("launcher", "browser", "Browser for links and searches", "Where cowbar opens web searches, AI questions and links (donate, GitHub, theme gallery). Auto = your Windows default browser, never Edge; if that's missing, another installed browser. Pick one to always use it.", Kind::Choice(BROWSERS)),
             s("launcher", "ai_search", "Ask AI in the menu", "Under the web search, a second row asks an AI about what you typed, in your browser. (Gemini can't be filled in by other apps; Google AI Mode is Google's AI that can.)", Kind::Choice(AI_ENGINES)),
             s("launcher", "win_x", "Win+X opens cowbar's tools menu", "Win+X shows cowbar's own version of Windows' power-user menu (Device Manager, Terminal, Task Manager, shut down, ...) in your theme. Off = Windows' own Win+X menu.", Kind::Bool),
+            s("launcher", "show_account", "Show my account in the menu", "Your Windows account name at the bottom of cowbar's menu, like Windows' Start. Click it for your account settings.", Kind::Bool),
             s("launcher", "win_space", "Win+Space opens the menu", "Also opens cowbar's menu. This replaces Windows' keyboard-language switch on Win+Space.", Kind::Bool),
             s("tasks", "keys", "Win+1 to Win+9", "Switch to the 1st to 9th program on the bar. Off = Windows' own Win+number shortcuts.", Kind::Bool),
             s("workspaces", "keys", "Desktop shortcuts", "Win+Ctrl+1 to 9 go to desktop N, Win+Ctrl+W closes the current one.", Kind::Bool),
             s("osd", "enabled", "cowbar's volume pop-up", "The volume and media keys show cowbar's themed pop-up instead of Windows' own.", Kind::Bool),
             s("volume", "keys_media_only", "Volume keys change the music only", "The volume keys (or knob) change only the app that's playing music, so your game keeps its volume. Nothing playing = the normal Windows volume.", Kind::Bool),
+        ],
+    },
+    // Sizes and fonts: easy to wreck the bar with a stray click, so kept apart.
+    Section {
+        name: "Advanced",
+        blurb: "Sizes and fonts. Careful: these change how the whole bar is laid out. (Profiles keeps a copy of your settings from before the last change.)",
+        links: &[],
+        settings: &[
+            s("bar", "height", "Bar height", "How tall the bar is, in pixels. Takes effect after restarting cowbar.", Kind::Int { min: 16, max: 120 }),
+            s("bar", "radius", "Pill rounding", "How round the corners of the pills are. 0 = square.", Kind::Int { min: 0, max: 16 }),
+            s("bar", "font", "Font", "A font file name from C:\\Windows\\Fonts (like CascadiaMono.ttf or segoeui.ttf), or a full path to one.", Kind::Text { hint: "CascadiaMono.ttf" }),
+            s("bar", "font_size", "Font size", "Size of the text on the bar.", Kind::Float { min: 6.0, max: 48.0, step: 0.5 }),
+            s("tasks", "icon_size", "Program icon size", "Size of those icons, in pixels.", Kind::Float { min: 8.0, max: 64.0, step: 1.0 }),
+            s("media", "max_chars", "Now playing length", "Longest song title shown before it's cut short.", Kind::Int { min: 10, max: 80 }),
         ],
     },
     Section {
@@ -362,7 +395,8 @@ impl SettingsWindow {
                 mu.add_space(10.0);
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(&mut mu, |ui| {
                     let mut any = false;
-                    for sec in SECTIONS {
+                    // "New" repeats settings found in their own sections: search those only.
+                    for sec in SECTIONS.iter().filter(|s| s.name != "New") {
                         for st in sec.settings {
                             let hay = format!("{} {} {} {}", st.label, st.help, st.key, sec.name).to_lowercase();
                             if query.split_whitespace().all(|w| hay.contains(w)) {

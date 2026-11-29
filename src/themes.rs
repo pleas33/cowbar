@@ -30,6 +30,8 @@ struct Editor {
     /// Picker state per slot.
     hsva: Vec<egui::ecolor::Hsva>,
     sel: usize,
+    /// Master mode: the official gallery theme being edited (published with "publish").
+    official: Option<String>,
 }
 
 impl Editor {
@@ -46,6 +48,7 @@ impl Editor {
             id,
             name,
             author,
+            official: None,
             pal,
             hex,
             hsva,
@@ -75,6 +78,9 @@ enum Act {
     EditorSave,
     EditorSaveFile,
     EditorCopy,
+    EditorPublish,
+    /// Master mode: (own theme, official theme it replaces).
+    PublishOver(String, String),
     EditorCancel,
 }
 
@@ -391,12 +397,20 @@ impl Themes {
                 }
                 Act::Edit(id) => {
                     if let Some((name, author, p)) = theme::describe(&id) {
-                        let (eid, name) = if theme::is_stock(&id) {
+                        // Master mode (the maintainer's PC): an official gallery theme is edited
+                        // as itself, to publish to the site.
+                        let official = (theme::is_stock(&id) && !theme::PRESETS.contains(&id.as_str()) && master::repo().is_some())
+                            .then(|| id.clone());
+                        let (eid, name) = if official.is_some() {
+                            (None, name)
+                        } else if theme::is_stock(&id) {
                             (None, format!("my {name}"))
                         } else {
                             (Some(id), name)
                         };
-                        self.editor = Some(Editor::new(eid, name, author, p));
+                        let mut ed = Editor::new(eid, name, author, p);
+                        ed.official = official;
+                        self.editor = Some(ed);
                     }
                 }
                 Act::New => {
@@ -473,10 +487,45 @@ impl Themes {
                         },
                     }
                 }
+                Act::EditorPublish => {
+                    let Some(e) = &self.editor else { continue };
+                    let Some(id) = e.official.clone() else { continue };
+                    let (name, author, pal) = (e.name.trim().to_string(), e.author.trim().to_string(), e.pal);
+                    self.publish(ctx, id, name, author, pal);
+                }
+                Act::PublishOver(mine, official) => {
+                    // Your colors, under the official theme's own name and author.
+                    let (Some((_, _, pal)), Some((name, author, _))) = (theme::describe(&mine), theme::describe(&official)) else {
+                        continue;
+                    };
+                    self.publish(ctx, official, name, author, pal);
+                }
                 Act::EditorCancel => self.editor = None,
             }
         }
+        if let Some(m) = PUBLISHED.get()
+            && let Some((msg, bad)) = m.lock().unwrap_or_else(|p| p.into_inner()).take()
+        {
+            self.say(msg, bad);
+        }
         apply
+    }
+
+    /// Master mode: publish `pal` as the official theme `id`, in the background.
+    fn publish(&mut self, ctx: &egui::Context, id: String, name: String, author: String, pal: Palette) {
+        let Some(repo) = master::repo() else { return };
+        let text = theme::theme_text(&name, &author, &pal);
+        self.say(format!("publishing '{name}'..."), false);
+        let status = PUBLISHED.get_or_init(Default::default).clone();
+        let c = ctx.clone();
+        std::thread::spawn(move || {
+            let msg = match master::publish(&repo, &id, &name, &text) {
+                Ok(()) => (format!("published '{name}': the site and everyone's cowbar update in a minute"), false),
+                Err(e) => (format!("publish failed: {e}"), true),
+            };
+            *status.lock().unwrap_or_else(|p| p.into_inner()) = Some(msg);
+            c.request_repaint();
+        });
     }
 
     fn draw_list(
@@ -675,6 +724,21 @@ impl Themes {
                 let (label, col) = if asking_delete { ("sure?", pal.red) } else { ("del", pal.red) };
                 btn(ui, 42.0, label, col, "delete this theme", Act::Delete(id.to_string()));
             }
+            // Master mode: "my lan party 2004" can replace the official "lan party 2004".
+            if !stock
+                && master::repo().is_some()
+                && let Some((uname, _, _)) = theme::describe(id)
+                && let Some(off) = uname.strip_prefix("my ").and_then(|n| theme::gallery().iter().find(|g| g.name == n))
+            {
+                btn(
+                    ui,
+                    56.0,
+                    "publish",
+                    pal.accent,
+                    "publish these colors as the official theme, on the site and in everyone's cowbar",
+                    Act::PublishOver(id.to_string(), off.id.clone()),
+                );
+            }
             btn(ui, 40.0, "copy", pal.subtext, "copy as text to paste in a chat, issue or post", Act::Copy(id.to_string()));
             btn(ui, 40.0, "save", pal.subtext, "save as a .cowtheme file to share", Act::SaveFile(id.to_string()));
             btn(
@@ -822,16 +886,20 @@ impl Themes {
             [brow.left_top() - egui::vec2(0.0, 5.0), brow.right_top() - egui::vec2(0.0, 5.0)],
             egui::Stroke::new(1.0, pal.surface0),
         );
-        let bw = (brow.width() - 3.0 * 6.0) / 4.0;
-        for (n, (label, tip, col)) in [
-            ("save", "save and use this theme", pal.accent),
-            ("save file", "also save a .cowtheme file to share", pal.text),
-            ("copy", "copy as text to share", pal.text),
-            ("cancel", "back without saving (Esc)", pal.subtext),
-        ]
-        .into_iter()
-        .enumerate()
-        {
+        let official = self.editor.as_ref().is_some_and(|e| e.official.is_some());
+        let mut buttons = vec![
+            ("save", "save and use this theme", pal.accent, Act::EditorSave),
+            ("save file", "also save a .cowtheme file to share", pal.text, Act::EditorSaveFile),
+            ("copy", "copy as text to share", pal.text, Act::EditorCopy),
+            ("cancel", "back without saving (Esc)", pal.subtext, Act::EditorCancel),
+        ];
+        if official {
+            // Master mode: this official theme goes to the site and everyone's cowbar.
+            buttons[0] = ("publish", "publish this official theme to the site and everyone's cowbar", pal.accent, Act::EditorPublish);
+        }
+        let count = buttons.len() as f32;
+        let bw = (brow.width() - (count - 1.0) * 6.0) / count;
+        for (n, (label, tip, col, act)) in buttons.into_iter().enumerate() {
             let rc = egui::Rect::from_min_size(
                 egui::pos2(brow.left() + n as f32 * (bw + 6.0), brow.top()),
                 egui::vec2(bw, brow.height()),
@@ -840,14 +908,89 @@ impl Themes {
                 .on_hover_text(tip)
                 .clicked()
             {
-                acts.push(match n {
-                    0 => Act::EditorSave,
-                    1 => Act::EditorSaveFile,
-                    2 => Act::EditorCopy,
-                    _ => Act::EditorCancel,
-                });
+                acts.push(act);
             }
         }
         self.status_line(ui, body, pal, "changes preview live on the bar");
+    }
+}
+
+/// The result of the last publish, for the status line.
+static PUBLISHED: std::sync::OnceLock<std::sync::Arc<std::sync::Mutex<Option<(String, bool)>>>> =
+    std::sync::OnceLock::new();
+
+/// Master mode: the maintainer edits the official gallery themes from cowbar itself. It is on
+/// only where cowbar's own repository is checked out (with push rights, which only the maintainer
+/// has), so nobody else can change the official themes.
+mod master {
+    use std::os::windows::process::CommandExt;
+    use std::path::{Path, PathBuf};
+
+    const NO_WINDOW: u32 = 0x0800_0000;
+
+    /// The cowbar repository on this PC (%USERPROFILE%\dev\cowbar, or COWBAR_REPO).
+    pub fn repo() -> Option<PathBuf> {
+        static R: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+        R.get_or_init(|| {
+            let dir = std::env::var_os("COWBAR_REPO").map(PathBuf::from).or_else(|| {
+                std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join("dev").join("cowbar"))
+            })?;
+            let git = std::fs::read_to_string(dir.join(".git").join("config")).ok()?;
+            (git.contains("pleas33/cowbar") && dir.join("themes").is_dir()).then_some(dir)
+        })
+        .clone()
+    }
+
+    fn git(repo: &Path, args: &[&str]) -> Result<(), String> {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(repo)
+            .args(args)
+            .creation_flags(NO_WINDOW)
+            .output()
+            .map_err(|e| format!("git: {e}"))?;
+        if out.status.success() {
+            Ok(())
+        } else {
+            let err = String::from_utf8_lossy(&out.stderr);
+            Err(err.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("git failed").trim().to_string())
+        }
+    }
+
+    /// Write the official theme `id`, commit just that file, push: the site rebuilds itself and
+    /// every cowbar picks the new colors up from it.
+    pub fn publish(repo: &Path, id: &str, name: &str, text: &str) -> Result<(), String> {
+        if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+            return Err("not an official theme".into());
+        }
+        let rel = format!("themes/{id}.cowtheme");
+        let path = repo.join(&rel);
+        // Keep the file's opening comments (who shared it).
+        let head: String = std::fs::read_to_string(&path)
+            .unwrap_or_default()
+            .lines()
+            .take_while(|l| l.starts_with('#'))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        // Name, author and colors only: the site's gallery takes nothing else (a [style] block
+        // would fail its build).
+        let body: String = text
+            .lines()
+            .take_while(|l| !l.trim_start().starts_with("[style]"))
+            .filter(|l| !l.starts_with('#'))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        let body = format!("{}\n", body.trim_end());
+        std::fs::write(&path, format!("{head}{body}")).map_err(|e| format!("writing {rel}: {e}"))?;
+        git(repo, &["add", "--", &rel])?;
+        // Only this file goes into the commit, whatever else is being worked on.
+        match git(repo, &["commit", "-m", &format!("Theme: {name}"), "--", &rel]) {
+            Ok(()) => {}
+            Err(e) if e.contains("nothing to commit") || e.contains("no changes added") => {
+                return Err("no changes to publish".into());
+            }
+            Err(e) => return Err(e),
+        }
+        git(repo, &["push", "origin", "HEAD:main"])
     }
 }

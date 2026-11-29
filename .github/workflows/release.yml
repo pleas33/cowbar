@@ -17,7 +17,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Build
-        run: cargo build --release
+        run: cargo build --release --workspace
 
       - name: Check the C runtime is linked statically
         shell: pwsh
@@ -25,12 +25,12 @@ jobs:
           # A fresh Windows has no VC++ Redistributable; cowbar must not import its DLLs.
           $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
           $dumpbin = Get-ChildItem "$vs\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" | Select-Object -First 1
-          $deps = & $dumpbin.FullName /nologo /dependents target/release/cowbar.exe
+          $deps = & $dumpbin.FullName /nologo /dependents target/release/cowbar.exe target/release/cowbar_shellhook.dll
           $bad = $deps | Where-Object { $_ -match '(?i)\b(vcruntime|msvcp)\d+' }
           if ($bad) { throw "cowbar.exe needs the VC++ runtime ($($bad -join ', ')); is .cargo/config.toml crt-static missing?" }
 
       - name: Test
-        run: cargo test --release
+        run: cargo test --release -p cowbar
 
       - name: Build installer
         shell: pwsh
@@ -44,9 +44,11 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
           Copy-Item installer/output/cowbar-setup-*.exe dist/
+          $ver = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
           Copy-Item target/release/cowbar.exe dist/cowbar.exe
-          Compress-Archive -Path dist/cowbar.exe, README.md, LICENSE -DestinationPath dist/cowbar-portable-x64.zip
-          Remove-Item dist/cowbar.exe
+          Copy-Item target/release/cowbar_shellhook.dll "dist/cowbar-shellhook-$ver.dll"
+          Compress-Archive -Path dist/cowbar.exe, "dist/cowbar-shellhook-$ver.dll", README.md, LICENSE -DestinationPath dist/cowbar-portable-x64.zip
+          Remove-Item dist/cowbar.exe, "dist/cowbar-shellhook-$ver.dll"
 
       - uses: actions/upload-artifact@v4
         with:

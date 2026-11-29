@@ -27,7 +27,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, PostMessageW, WM_CLOSE};
 use windows::core::{BOOL, PCWSTR, PWSTR};
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct Task {
     pub hwnd: isize,
     pub title: String,
@@ -93,7 +93,7 @@ unsafe extern "system" fn collect(hwnd: HWND, lp: LPARAM) -> BOOL {
     BOOL(1)
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct IconImg {
     pub w: usize,
     pub h: usize,

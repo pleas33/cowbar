@@ -1,0 +1,11 @@
+[package]
+name = "cowbar-shellhook"
+version = "2.6.3"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "Runs inside Explorer while cowbar blocks Start: Windows' Start never opens, the Win key opens cowbar's menu."
+
+[lib]
+crate-type = ["cdylib"]
+path = "lib.rs"

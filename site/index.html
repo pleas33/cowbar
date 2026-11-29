@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<!-- cowbar 2.6.2 -->
+<!-- cowbar 2.6.3 -->
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>cowbar themes</title>
 <meta name="description" content="Themes for cowbar, the waybar-style bar for Windows 11. Download one, or share your own.">
@@ -99,7 +99,7 @@
       Windows 11. Grab one, or make your own and share it here.</p>
     <div class="actions">
       <a class="btn primary" href="https://github.com/pleas33/cowbar/issues/new?template=theme.yml">+ share your theme</a>
-      <a class="btn" href="https://github.com/pleas33/cowbar/releases/latest">get cowbar 2.6.2 - free</a>
+      <a class="btn" href="https://github.com/pleas33/cowbar/releases/latest">get cowbar 2.6.3 - free</a>
       <a class="btn" href="#donate">♥ donate</a>
     </div>
     <section class="support" id="donate" aria-label="Donate to cowbar">
@@ -111,7 +111,17 @@
       <a class="btn primary" href="https://github.com/sponsors/pleas33">♥ donate</a>
     </section>
     <section class="new" aria-label="What's new in cowbar">
-      <details class="all"><summary>what's new in cowbar 2.6.2</summary>
+      <details class="all"><summary>what's new in cowbar 2.6.3</summary>
+      <details><summary>new in cowbar 2.6.3</summary>
+      <ul>
+        <li><b>Windows' Start menu never opens</b>, not even for a moment: the Win key and Ctrl+Esc always open cowbar's menu.</li>
+        <li><b>Bar at the top or the bottom</b> (Settings → Bar), with an option to move Windows' hidden taskbar too, so windows minimize toward the bar.</li>
+        <li><b>Lighter</b>: about a third of the CPU and much less memory than before. Long song titles scroll only under the mouse.</li>
+        <li><b>Maximized windows fit snugly</b> under the bar, games included.</li>
+        <li><b>Themes update live</b>: the gallery in the app follows this site, newest themes first.</li>
+        <li><b>Your account in the menu</b> (optional), a <b>New</b> page in Settings, and sizes and fonts moved to <b>Advanced</b> so they can't be changed by accident.</li>
+      </ul>
+      </details>
       <details><summary>new in cowbar 2.6.2</summary>
       <ul>
         <li><b>No more see-through "Mica"</b>: the blurred wallpaper behind tabs and title bars turns solid (a switch in Settings → Look; your own setting comes back when it's off).</li>
@@ -188,10 +198,17 @@
   </div>
   <main class="grid" id="grid"><p class="empty">loading themes...</p></main>
 </div>
-<footer><div class="wrap">Themes are shared by the community and reviewed before they appear.</div></footer>
+<footer><div class="wrap">Themes are shared by the community and reviewed before they appear.<br>Contact: <span id="contact">(turn on JavaScript to see the email addresses)</span></div></footer>
 <div class="toast" id="toast" role="status"></div>
 
 <script>
+// The addresses are put together here, not written out in the page, so spam bots that scan
+// pages for emails don't pick them up. People see normal links.
+(() => {
+  const at = String.fromCharCode(64);
+  const mails = [["t", "please.li"], ["123example00", "gmail.com"]].map(([u, d]) => u + at + d);
+  document.getElementById("contact").innerHTML = mails.map(m => `<a href="mailto:${m}">${m}</a>`).join(" · ");
+})();
 
 const FIELDS = ["base","surface0","surface1","text","subtext","accent","pink","red","yellow","green","teal","lavender"];
 const grid = document.getElementById("grid"), q = document.getElementById("q"), count = document.getElementById("count");

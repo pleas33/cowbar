@@ -16,7 +16,8 @@ pub enum Profile {
     Software,
 }
 
-const ORDER: [Profile; 4] = [Profile::LowPower, Profile::HighPower, Profile::OpenGl, Profile::Software];
+// Cheapest first: OpenGL measured ~40% less memory and less CPU than DirectX 12 for the bar.
+const ORDER: [Profile; 4] = [Profile::OpenGl, Profile::LowPower, Profile::HighPower, Profile::Software];
 
 impl Profile {
     pub fn describe(self) -> &'static str {
@@ -126,7 +127,8 @@ pub fn current() -> Profile {
 
 /// Choose the setup for this run, mark it as on trial, and start the startup timer.
 pub fn choose() -> Profile {
-    let _ = GPUS.set(fingerprint());
+    // "v2": OpenGL now comes first (cheapest), so PCs settled under the old order test again.
+    let _ = GPUS.set(format!("v2 {}", fingerprint()));
     let idx = pick(load().as_ref(), &gpus());
     CURRENT.store(idx, Ordering::Relaxed);
     save_as(idx, Status::Trying);

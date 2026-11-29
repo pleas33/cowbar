@@ -7,7 +7,7 @@
 ; Output:  installer\output\cowbar-setup-<version>.exe
 
 #define AppName "cowbar"
-#define AppVersion "2.6.2"
+#define AppVersion "2.6.3"
 
 [Setup]
 AppId={{ECE7EBDC-7117-429A-B1F3-09AFF576C6CC}
@@ -35,9 +35,14 @@ ChangesAssociations=yes
 
 [Files]
 Source: "..\target\release\cowbar.exe"; DestDir: "{app}"; Flags: ignoreversion
+; Runs inside Explorer while cowbar blocks Start. Named after the version: Explorer keeps the old
+; one loaded until it restarts, so an update never has to overwrite it.
+Source: "..\target\release\cowbar_shellhook.dll"; DestDir: "{app}"; DestName: "cowbar-shellhook-{#AppVersion}.dll"; Flags: ignoreversion uninsrestartdelete
 Source: "..\LICENSE"; DestDir: "{app}\licenses"; DestName: "cowbar-LICENSE.txt"
 
 [InstallDelete]
+; Helpers from older versions (any still loaded in Explorer go when it next restarts).
+Type: files; Name: "{app}\cowbar-shellhook-*.dll"
 ; Left by versions that bundled Open-Shell.
 Type: files; Name: "{app}\licenses\OpenShell-LICENSE.txt"
 

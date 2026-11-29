@@ -301,7 +301,9 @@ impl Net {
                     s.down = down;
                     s.battery = bat;
                 }
-                ctx.request_repaint();
+                // No redraw of its own: the bar redraws every second for the clock anyway, and
+                // shows the new reading then.
+                let _ = &ctx;
                 std::thread::sleep(Duration::from_secs(1).saturating_sub(tick.elapsed()));
             }
         });

@@ -588,6 +588,7 @@ fn send_masked_win_up(win_vk: u16) {
 
 /// Win down, then the combo key down, in one SendInput call so nothing lands between them.
 fn send_replay(win: u16, vk: u16, scan: u16, ext: bool) {
+    LAST_REPLAY_MS.store(now_ms(), Ordering::Relaxed);
     let inputs = [key_input(win, false, true), key_input_scan(vk, scan, false, ext)];
     unsafe {
         SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
@@ -668,6 +669,20 @@ pub fn start(ctx: eframe::egui::Context) {
     });
 }
 
+static LAST_REPLAY_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// When cowbar last passed a Win shortcut on to Windows (0: never).
+pub fn last_replay_ms() -> u64 {
+    LAST_REPLAY_MS.load(Ordering::Relaxed)
+}
+
+static EAT_WIN_UP: AtomicBool = AtomicBool::new(false);
+
+/// Open (or close) cowbar's menu, as the Win key does.
+pub fn request_menu() {
+    dispatch(Cmd::Menu);
+}
+
 fn dispatch(c: Cmd) {
     match c {
         Cmd::Menu => REQUEST.store(true, Ordering::SeqCst),
@@ -682,6 +697,12 @@ fn dispatch(c: Cmd) {
 unsafe extern "system" fn proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if code == 0 {
         let k = unsafe { &*(lp.0 as *const KBDLLHOOKSTRUCT) };
+        if DEBUG.load(Ordering::Relaxed) {
+            debug(&format!(
+                "raw win vk={:#x} msg={:#x} flags={:#x} ours={} t={} now={}",
+                k.vkCode, wp.0, k.flags.0, k.dwExtraInfo == MAGIC, k.time, now_ms()
+            ));
+        }
         if k.dwExtraInfo != MAGIC {
             let m = wp.0 as u32;
             let down = m == WM_KEYDOWN || m == WM_SYSKEYDOWN;
@@ -723,13 +744,26 @@ unsafe extern "system" fn proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                     }
                     (d, lone && !close_now, fresh, close_now)
                 };
+                // The release of the Win press that closed the menu: Windows never saw the press,
+                // so it must not see the release either, or it opens its own Start.
+                let mut d = d;
+                if close_now {
+                    EAT_WIN_UP.store(true, Ordering::SeqCst);
+                    d.verdict = Verdict::Swallow;
+                    d.cmd = None;
+                } else if !ev.down && is_win(ev.vk) && EAT_WIN_UP.swap(false, Ordering::SeqCst) {
+                    d.verdict = Verdict::Swallow;
+                    d.cmd = None;
+                }
                 // Explorer can see the physical Win key even when this hook swallows it (seen right
                 // after closing a File Explorer window, when focus falls to Explorer's own desktop
                 // or taskbar): its Start then opens on the release.
                 if close_now {
                     dispatch(Cmd::Menu);
                 }
-                if fresh && d.verdict == Verdict::Swallow && is_win(ev.vk) {
+                // Closing the menu always masks: if Windows saw the press anyway, the mask makes
+                // it a "Win + key" combo, which never opens Start.
+                if close_now || (fresh && d.verdict == Verdict::Swallow && is_win(ev.vk)) {
                     let _ = queue(Inject::Mask);
                 }
                 if lone_win {

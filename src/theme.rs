@@ -461,8 +461,93 @@ mod bundled {
     include!(concat!(env!("OUT_DIR"), "/gallery.rs"));
 }
 
-/// The theme gallery, built into cowbar: read-only like the stock themes.
+/// The gallery as the website has it now (fetched at startup, cached for offline starts), so a
+/// theme edited on the site changes in everyone's cowbar without a new release.
+static LIVE: std::sync::RwLock<Option<&'static [UserTheme]>> = std::sync::RwLock::new(None);
+static LIVE_GEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Bumped each time a newer gallery arrives (the bar re-reads its theme then).
+pub fn gallery_generation() -> u32 {
+    LIVE_GEN.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+fn gallery_cache() -> std::path::PathBuf {
+    crate::config::path().with_file_name("gallery.json")
+}
+
+/// The site's themes.json as gallery themes (None if it isn't one).
+fn parse_gallery_json(json: &str) -> Option<Vec<UserTheme>> {
+    #[derive(serde::Deserialize)]
+    struct Entry {
+        id: String,
+        name: String,
+        author: String,
+        colors: std::collections::BTreeMap<String, String>,
+        /// When the theme was last changed (Unix time).
+        #[serde(default)]
+        updated: i64,
+    }
+    let mut entries: Vec<Entry> = serde_json::from_str(json).ok()?;
+    // Newest (most recently added or edited) first, like the site.
+    entries.sort_by(|a, b| b.updated.cmp(&a.updated).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+    let v: Vec<UserTheme> = entries
+        .into_iter()
+        .filter(|e| !PRESETS.contains(&e.id.as_str()))
+        .filter_map(|e| {
+            let mut pal = preset("catppuccin-mocha")?;
+            for (k, hex) in &e.colors {
+                *pal.slot_mut(k)? = parse_hex(hex).ok()?;
+            }
+            // Colors a theme leaves out are worked out the usual way.
+            if !e.colors.contains_key("attention") {
+                pal.attention = attention_from(&pal);
+            }
+            if !e.colors.contains_key("icons") {
+                pal.icons = icons_from(&pal);
+            }
+            Some(UserTheme { id: e.id, name: e.name, author: e.author, pal })
+        })
+        .collect();
+    if v.is_empty() {
+        return None;
+    }
+    Some(v)
+}
+
+fn set_live(v: Vec<UserTheme>) {
+    // Leaked once per update (a few KB, a handful of times per run at most).
+    *LIVE.write().unwrap_or_else(|e| e.into_inner()) = Some(Box::leak(v.into_boxed_slice()));
+    LIVE_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Load the cached gallery now, then fetch the site's in the background.
+pub fn refresh_gallery() {
+    if let Ok(text) = std::fs::read_to_string(gallery_cache())
+        && let Some(v) = parse_gallery_json(&text)
+    {
+        set_live(v);
+    }
+    std::thread::spawn(|| {
+        use std::os::windows::process::CommandExt;
+        let out = std::process::Command::new("curl.exe")
+            .args(["-sfL", "--max-time", "15", &format!("{}themes.json", crate::themes::GALLERY_URL)])
+            .creation_flags(0x0800_0000)
+            .output();
+        let Ok(out) = out else { return };
+        let Ok(text) = String::from_utf8(out.stdout) else { return };
+        let Some(v) = parse_gallery_json(&text) else { return };
+        let _ = std::fs::write(gallery_cache(), &text);
+        set_live(v);
+    });
+}
+
+
+/// The theme gallery: the website's, else the one built into cowbar. Read-only like the stock
+/// themes.
 pub fn gallery() -> &'static [UserTheme] {
+    if let Some(v) = *LIVE.read().unwrap_or_else(|e| e.into_inner()) {
+        return v;
+    }
     static G: std::sync::OnceLock<Vec<UserTheme>> = std::sync::OnceLock::new();
     G.get_or_init(|| {
         let mut v: Vec<UserTheme> = bundled::GALLERY
@@ -663,7 +748,7 @@ mod tests {
         assert_eq!(slug("My Cool Theme!"), "my-cool-theme");
         assert_eq!(slug("../../etc"), "etc");
         assert_eq!(slug("???"), "theme");
-        assert_eq!(slug("  Ünïcode  dusk "), "n-code-dusk");
+        assert_eq!(slug("  ÃœnÃ¯code  dusk "), "n-code-dusk");
     }
 }
 

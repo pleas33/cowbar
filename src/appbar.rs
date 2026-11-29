@@ -15,7 +15,7 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::Console::{PHANDLER_ROUTINE, SetConsoleCtrlHandler};
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Shell::{
-    ABE_TOP, ABM_GETSTATE, ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS, ABM_SETSTATE,
+    ABE_BOTTOM, ABE_TOP, ABM_GETSTATE, ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS, ABM_SETSTATE,
     ABS_AUTOHIDE, APPBARDATA, SHAppBarMessage,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -25,6 +25,19 @@ use windows::Win32::UI::WindowsAndMessaging::{
     ShowWindow, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_SYSMENU, WS_THICKFRAME,
 };
 use windows::core::{BOOL, PCWSTR};
+
+/// The bar sits along the bottom of the screen instead of the top (`[bar] position = "bottom"`).
+static BOTTOM: AtomicBool = AtomicBool::new(false);
+/// The bar's height in pixels, last placed (for flipping popups to open above it).
+static BAR_PX: AtomicU32 = AtomicU32::new(0);
+
+pub fn set_bottom(on: bool) {
+    BOTTOM.store(on, Ordering::Relaxed);
+}
+
+pub fn is_bottom() -> bool {
+    BOTTOM.load(Ordering::Relaxed)
+}
 
 static ORIGINAL_STATE: AtomicU32 = AtomicU32::new(0);
 static STATE_SAVED: AtomicBool = AtomicBool::new(false);
@@ -153,6 +166,14 @@ pub fn place_popup(title: &str, mon: Mon, x: i32, y: i32, w_pts: f32, h_pts: f32
     let w = (w_pts * mon.scale).round() as i32;
     let h = (h_pts * mon.scale).round() as i32;
     let x = x.clamp(mon.left, (mon.right - w).max(mon.left));
+    // Bar at the bottom: a popup meant to hang just under the bar opens just above it instead
+    // (popups at the cursor, such as right-click menus, stay where they are).
+    let bar = BAR_PX.load(Ordering::Relaxed) as i32;
+    let y = if is_bottom() && y - mon.top <= bar + (24.0 * mon.scale) as i32 {
+        mon.bottom - (y - mon.top) - h
+    } else {
+        y
+    };
     let y = y.clamp(mon.top, (mon.bottom - h).max(mon.top));
     let Some(hwnd) = find_window(title) else {
         return;
@@ -413,7 +434,15 @@ impl AppBarGuard {
             // The bottom too: cowbar puts the Windows taskbar on auto-hide, so nothing should be
             // reserved there, but a work area set while the taskbar still reserved its strip keeps
             // that gap and maximized windows stop short of the bottom edge.
-            if mi.rcWork.top >= self.rc.bottom && mi.rcWork.bottom == mi.rcMonitor.bottom {
+            // And exactly the bar's height: a work area left from a taller bar (or another
+            // monitor's scale) leaves a strip of desktop between the bar and maximized windows.
+            // Bar at the bottom: the same, upside down.
+            let (want_top, want_bottom) = if self.rc.top > mi.rcMonitor.top {
+                (mi.rcMonitor.top, self.rc.top)
+            } else {
+                (self.rc.bottom, mi.rcMonitor.bottom)
+            };
+            if mi.rcWork.top == want_top && mi.rcWork.bottom == want_bottom {
                 return;
             }
             // Wrong again: wait out the backoff, and lengthen it if Explorer undid ours quickly.
@@ -424,8 +453,8 @@ impl AppBarGuard {
             self.work_backoff = next_backoff(since, self.work_backoff);
             self.work_last = Some(std::time::Instant::now());
             let mut work = mi.rcWork;
-            work.top = work.top.max(self.rc.bottom);
-            work.bottom = mi.rcMonitor.bottom;
+            work.top = want_top;
+            work.bottom = want_bottom;
             // No SPIF_SENDCHANGE: broadcasting the change makes Explorer recompute work areas,
             // which wipes this one again, a loop.
             if SystemParametersInfoW(
@@ -437,11 +466,47 @@ impl AppBarGuard {
             .is_ok()
             {
                 self.work_set = true;
+                refit_maximized(mi.rcMonitor, work);
                 if std::env::var_os("COWBAR_DEBUG").is_some() {
                     eprintln!("cowbar: set work area top to {} on monitor at {}", work.top, mi.rcMonitor.left);
                 }
             }
         }
+    }
+}
+
+/// Windows already maximized on this monitor keep their old spot when the work area changes
+/// (Java/Minecraft never re-reads it): move them to fill the new one, keeping their border.
+fn refit_maximized(mon: RECT, work: RECT) {
+    use windows::Win32::Foundation::{HWND, LPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetWindowRect, IsWindowVisible, IsZoomed, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos,
+    };
+    unsafe extern "system" fn each(h: HWND, l: LPARAM) -> windows::core::BOOL {
+        unsafe {
+            let (mon, work) = *(l.0 as *const (RECT, RECT));
+            let mut r = RECT::default();
+            if IsWindowVisible(h).as_bool() && IsZoomed(h).as_bool() && GetWindowRect(h, &mut r).is_ok() {
+                let b = mon.left - r.left; // the invisible border a maximized window hangs over the edge
+                let centre_in = r.left + b >= mon.left && r.right - b <= mon.right && (r.left + r.right) / 2 >= mon.left && (r.left + r.right) / 2 < mon.right;
+                if centre_in && (0..=16).contains(&b) && (r.top + b != work.top || r.bottom - b != work.bottom) {
+                    let _ = SetWindowPos(
+                        h,
+                        None,
+                        work.left - b,
+                        work.top - b,
+                        work.right - work.left + 2 * b,
+                        work.bottom - work.top + 2 * b,
+                        SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
+                }
+            }
+        }
+        true.into()
+    }
+    let data = (mon, work);
+    unsafe {
+        let _ = EnumWindows(Some(each), LPARAM(&data as *const _ as isize));
     }
 }
 
@@ -462,9 +527,12 @@ impl Drop for AppBarGuard {
                     cbSize: std::mem::size_of::<MONITORINFO>() as u32,
                     ..Default::default()
                 };
-                if GetMonitorInfoW(hmon, &mut mi).as_bool() && mi.rcWork.top == self.rc.bottom {
+                if GetMonitorInfoW(hmon, &mut mi).as_bool()
+                    && (mi.rcWork.top == self.rc.bottom || mi.rcWork.bottom == self.rc.top)
+                {
                     let mut work = mi.rcWork;
                     work.top = mi.rcMonitor.top;
+                    work.bottom = mi.rcMonitor.bottom;
                     let _ = SystemParametersInfoW(
                         SPI_SETWORKAREA,
                         0,
@@ -479,16 +547,18 @@ impl Drop for AppBarGuard {
 
 /// Reserve `height` pixels along the top of `mon` and move the window there.
 fn place(hwnd: HWND, mon: Mon, height: i32) -> RECT {
+    BAR_PX.store(height.max(0) as u32, Ordering::Relaxed);
+    let bottom = is_bottom();
     let want = RECT {
         left: mon.left,
-        top: mon.top,
+        top: if bottom { mon.bottom - height } else { mon.top },
         right: mon.right,
-        bottom: mon.top + height,
+        bottom: if bottom { mon.bottom } else { mon.top + height },
     };
     let granted;
     unsafe {
         let mut abd = data(hwnd);
-        abd.uEdge = ABE_TOP;
+        abd.uEdge = if bottom { ABE_BOTTOM } else { ABE_TOP };
         abd.rc = want;
         SHAppBarMessage(ABM_QUERYPOS, &mut abd);
         // Windows trims the rectangle around other bars on the screen, including the native
@@ -700,4 +770,44 @@ mod tests {
         assert_eq!(next_backoff(Some(Duration::from_secs(30)), b), WORK_BACKOFF_MIN);
         assert_eq!(next_backoff(None, b), WORK_BACKOFF_MIN);
     }
+}
+
+/// Put Windows' own taskbar (kept hidden) on the same edge as the bar, so windows minimize
+/// toward cowbar. Windows reads the edge only when Explorer starts, so Explorer restarts, once,
+/// when it actually changes.
+pub fn move_taskbar_to_match() {
+    use windows::Win32::System::Registry::{
+        HKEY_CURRENT_USER, REG_BINARY, RRF_RT_REG_BINARY, RegGetValueW, RegSetKeyValueW,
+    };
+    use windows::core::w;
+    let key = w!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\StuckRects3");
+    let mut buf = [0u8; 256];
+    let mut len = buf.len() as u32;
+    unsafe {
+        if RegGetValueW(HKEY_CURRENT_USER, key, w!("Settings"), RRF_RT_REG_BINARY, None, Some(buf.as_mut_ptr() as *mut _), Some(&mut len)).0 != 0
+            || len < 13
+        {
+            return;
+        }
+        // Byte 12: 1 = top, 3 = bottom.
+        let want = if is_bottom() { 3u8 } else { 1u8 };
+        if buf[12] == want {
+            return;
+        }
+        buf[12] = want;
+        if RegSetKeyValueW(HKEY_CURRENT_USER, key, w!("Settings"), REG_BINARY.0, Some(buf.as_ptr() as *const _), len).0 != 0 {
+            return;
+        }
+    }
+    if std::env::var_os("COWBAR_DEBUG").is_some() {
+        eprintln!("cowbar: moved Windows' taskbar to the {}; restarting Explorer", if is_bottom() { "bottom" } else { "top" });
+    }
+    use std::os::windows::process::CommandExt;
+    const NO_WINDOW: u32 = 0x0800_0000;
+    let _ = std::process::Command::new("taskkill.exe")
+        .args(["/f", "/im", "explorer.exe"])
+        .creation_flags(NO_WINDOW)
+        .status();
+    std::thread::sleep(std::time::Duration::from_millis(800));
+    let _ = std::process::Command::new("explorer.exe").spawn();
 }

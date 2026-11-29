@@ -9,13 +9,12 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
 use windows::Win32::UI::WindowsAndMessaging::{
     EVENT_SYSTEM_FOREGROUND, GetMessageW, GetWindowThreadProcessId, IsWindow, MSG, PostMessageW,
-    SC_CLOSE, SW_HIDE, SetForegroundWindow, ShowWindowAsync, WINEVENT_OUTOFCONTEXT,
+    SC_CLOSE, SetForegroundWindow, WINEVENT_OUTOFCONTEXT,
     WINEVENT_SKIPOWNPROCESS, WM_SYSCOMMAND,
 };
 use windows::core::PWSTR;
 
 /// A Win press this recent (ms) makes a Start window that appears now cowbar's business.
-const WIN_WINDOW_MS: u64 = 4000;
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
 /// The last ordinary (non-shell) window that had the foreground, to hand it back.
@@ -29,6 +28,7 @@ static START_PIDS: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new()
 /// Turn the guard on or off (follows `block_start`).
 pub fn set_enabled(on: bool) {
     ENABLED.store(on, Ordering::Relaxed);
+    crate::startblock::set(on);
 }
 
 /// Tell the guard whether cowbar's menu is open.
@@ -67,9 +67,13 @@ fn exe_of(hwnd: HWND) -> Option<String> {
 }
 
 /// Should a Start window that just took the foreground be dismissed?
-fn should_dismiss(enabled: bool, menu_open: bool, ms_since_win: Option<u64>) -> bool {
-    enabled && (menu_open || ms_since_win.is_some_and(|d| d <= WIN_WINDOW_MS))
+/// With Start blocked, Windows' Start never stays, whatever opened it. Only a Win shortcut cowbar
+/// passed on to Windows (Win+S: search lives in the same program as Start) may show it.
+fn should_dismiss(enabled: bool, ms_since_replay: Option<u64>) -> bool {
+    enabled && !ms_since_replay.is_some_and(|d| d <= REPLAY_GRACE_MS)
 }
+
+const REPLAY_GRACE_MS: u64 = 1500;
 
 unsafe extern "system" fn on_foreground(
     _hook: HWINEVENTHOOK,
@@ -106,10 +110,10 @@ unsafe extern "system" fn on_foreground(
         }
         return;
     }
-    let win = crate::hotkey::last_win_down_ms();
+    let win = crate::hotkey::last_replay_ms();
     let since = (win != 0).then(|| crate::hotkey::now_ms().saturating_sub(win));
     let (enabled, menu_open) = (ENABLED.load(Ordering::Relaxed), MENU_OPEN.load(Ordering::Relaxed));
-    let dismiss = should_dismiss(enabled, menu_open, since);
+    let dismiss = should_dismiss(enabled, since);
     if std::env::var_os("COWBAR_DEBUG").is_some() {
         eprintln!(
             "cowbar: start guard: start/search came forward (pid {pid}) enabled={enabled} \
@@ -123,13 +127,27 @@ unsafe extern "system" fn on_foreground(
         eprintln!("cowbar: start guard: dismissing start/search (pid {pid})");
     }
     unsafe {
-        // Hide it outright first: nothing is drawn after this, so it's the shortest flash.
+        use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            FindWindowW, GetWindowThreadProcessId, SW_HIDE, ShowWindowAsync, SwitchToThisWindow,
+        };
+        // Joined to Start's input for a moment, cowbar may hand the foreground over.
+        let start_thread = GetWindowThreadProcessId(hwnd, None);
+        let me = GetCurrentThreadId();
+        let joined = start_thread != 0 && AttachThreadInput(start_thread, me, true).as_bool();
+        // Hidden at once, so nothing is drawn...
         let _ = ShowWindowAsync(hwnd, SW_HIDE);
-        // Take the foreground away: Start and Search dismiss themselves the moment they lose it,
-        // which is faster than waiting for them to process a close message.
-        let back = HWND(LAST_NORMAL.load(Ordering::Relaxed) as *mut _);
-        if !back.0.is_null() && IsWindow(Some(back)).as_bool() {
-            let _ = SetForegroundWindow(back);
+        // ...and the foreground handed back right away: a hidden Start that keeps the foreground
+        // keeps keys from reaching cowbar's hook, so the next Win press would open Start again.
+        let mut back = HWND(LAST_NORMAL.load(Ordering::Relaxed) as *mut _);
+        if back.0.is_null() || !IsWindow(Some(back)).as_bool() {
+            back = FindWindowW(windows::core::w!("Progman"), None).unwrap_or_default();
+        }
+        if !back.0.is_null() && !SetForegroundWindow(back).as_bool() {
+            SwitchToThisWindow(back, true);
+        }
+        if joined {
+            let _ = AttachThreadInput(start_thread, me, false);
         }
         let _ = PostMessageW(Some(hwnd), WM_SYSCOMMAND, WPARAM(SC_CLOSE as usize), LPARAM(0));
     }
@@ -181,16 +199,12 @@ mod tests {
     }
 
     #[test]
-    fn dismisses_start_only_when_the_win_key_or_cowbar_menu_caused_it() {
-        // Right after a Win press: that's the accidental Start we're here to stop.
-        assert!(should_dismiss(true, false, Some(40)));
-        assert!(should_dismiss(true, false, Some(WIN_WINDOW_MS)));
-        // While cowbar's menu is open, Start never gets to stay.
-        assert!(should_dismiss(true, true, None));
-        // Opened long after any Win press with cowbar's menu shut: the user meant it (a click).
-        assert!(!should_dismiss(true, false, Some(WIN_WINDOW_MS + 1)));
-        assert!(!should_dismiss(true, false, None));
+    fn start_never_stays_unless_a_win_shortcut_asked_for_it() {
+        assert!(should_dismiss(true, None));
+        assert!(should_dismiss(true, Some(REPLAY_GRACE_MS + 1)));
+        // Win+S just passed on to Windows: search may open.
+        assert!(!should_dismiss(true, Some(200)));
         // With block_start off, Start always belongs to Windows.
-        assert!(!should_dismiss(false, true, Some(10)));
+        assert!(!should_dismiss(false, None));
     }
 }

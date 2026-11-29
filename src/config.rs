@@ -25,6 +25,9 @@ font_size = 13.0
 hide_taskbar = true            # hide the Windows taskbar completely, so it can't pop up when the
                                # mouse touches the screen edge (false = Windows auto-hide)
 all_monitors = true            # one bar on every monitor
+position = "top"               # top or bottom of the screen
+move_taskbar = false           # move Windows' hidden taskbar to the same edge, so minimize
+                               # animations head for the bar (restarts Explorer once on a change)
 hide_in_fullscreen = true      # the bar slips behind full-screen apps (games, F11 video)
 match_windows = true           # Windows follows the theme: title bars, accent color, dark/light
                                # mode (false puts your own Windows colors back)
@@ -43,6 +46,7 @@ block_start = true             # true: a lone Win tap no longer opens the Window
 web_search = "browser"         # search the web from the menu: browser (your browser's own search
                                # engine), google, bing, duckduckgo, brave, off
 win_x = true                   # Win+X opens cowbar's menu of Windows tools (false = Windows' own)
+show_account = false           # your Windows account (name) at the bottom of cowbar's menu
 ai_search = "google"           # ask AI from the menu: google (AI Mode), chatgpt, perplexity, copilot, off
 browser = "auto"               # for links and searches: auto (your default, never Edge), chrome, firefox,
                                # brave, opera, vivaldi, zen
@@ -188,6 +192,10 @@ pub struct Bar {
     pub font_size: f32,
     pub hide_taskbar: bool,
     pub all_monitors: bool,
+    /// "top" or "bottom".
+    pub position: String,
+    /// Windows' own (hidden) taskbar moves to the same edge, for the minimize animation.
+    pub move_taskbar: bool,
     pub hide_in_fullscreen: bool,
     /// Windows follows the theme: other apps' title bars, the accent color and dark/light mode.
     pub match_windows: bool,
@@ -198,6 +206,8 @@ pub struct Bar {
     pub match_accent: bool,
     /// Turn off Windows' transparency effects (Mica) while cowbar runs.
     pub no_transparency: bool,
+    /// No longer used (Windows strips the padding it relied on); still read so old configs load.
+    pub center_titles: bool,
     /// Windows' minimize / restore animation (it heads for the hidden bottom taskbar).
     pub minimize_animation: bool,
 }
@@ -212,6 +222,8 @@ pub struct Launcher {
     pub web_search: String,
     /// Win+X opens cowbar's menu of Windows tools instead of Windows' own.
     pub win_x: bool,
+    /// The Windows account's name at the bottom of the menu (click: account settings).
+    pub show_account: bool,
     /// Ask AI from the menu: google (AI Mode), chatgpt, perplexity, copilot or off.
     pub ai_search: String,
     /// Browser for links and searches: auto (the Windows default, never Edge) or a name.
@@ -363,12 +375,15 @@ impl Default for Bar {
             font_size: 13.0,
             hide_taskbar: true,
             all_monitors: true,
+            position: "top".into(),
+            move_taskbar: false,
             hide_in_fullscreen: true,
             match_windows: true,
             match_title_bars: true,
             match_dark_mode: true,
             match_accent: true,
             no_transparency: true,
+            center_titles: false,
             minimize_animation: false,
         }
     }
@@ -381,6 +396,7 @@ impl Default for Launcher {
             block_start: true,
             web_search: "browser".into(),
             win_x: true,
+            show_account: false,
             ai_search: "google".into(),
             browser: "auto".into(),
         }

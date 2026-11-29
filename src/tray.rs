@@ -164,6 +164,7 @@ fn apply(msg: u32, nid: &Nid) -> bool {
                 _ => return false,
             };
             let ic = &mut icons[i];
+            let before = (ic.tip.clone(), ic.hidden, ic.img.clone());
             // A GUID icon may move to another window; follow it.
             if nid.hwnd != 0 {
                 ic.hwnd = nid.hwnd;
@@ -182,12 +183,20 @@ fn apply(msg: u32, nid: &Nid) -> bool {
                 // The icon handle belongs to the app and is only promised to live for this call:
                 // copy the pixels now.
                 let h = HICON(nid.hicon as usize as *mut _);
-                ic.img = if nid.hicon == 0 {
+                let img = if nid.hicon == 0 {
                     None
                 } else {
                     unsafe { crate::tasks::hicon_to_rgba(h) }.map(std::sync::Arc::new)
                 };
-                ic.img_gen = IMG_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+                // Many apps re-send the same icon over and over: only a new picture is news.
+                if img.as_deref() != ic.img.as_deref() {
+                    ic.img = img;
+                    ic.img_gen = IMG_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+                }
+            }
+            // Nothing the bar shows changed: no redraw.
+            if msg == NIM_MODIFY && (ic.tip.clone(), ic.hidden, ic.img.clone()) == before {
+                return true;
             }
             true
         }

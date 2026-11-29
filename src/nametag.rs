@@ -135,10 +135,14 @@ impl NameTag {
             .with_position(egui::pos2(x_px as f32 / mon.scale, y_px as f32 / mon.scale))
             .with_inner_size([w, H]);
         appbar::place_popup(TITLE, mon, x_px, y_px, w, H);
-        ctx.show_viewport_immediate(ViewportId::from_hash_of((TITLE, self.serial)), builder, |ui, _| {
+        // One window for every tag, moved and re-labelled: a fresh window per app made the tag
+        // flicker when sliding along the icons.
+        ctx.show_viewport_immediate(ViewportId::from_hash_of(TITLE), builder, |ui, _| {
             let r = ui.max_rect();
-            ui.painter().rect_filled(r, 4.0, pal.base);
-            ui.painter().rect_stroke(r, 4.0, egui::Stroke::new(1.0, pal.surface1), egui::StrokeKind::Inside);
+            // Square corners: the window itself is square, so rounded ones left its background
+            // showing in the corners ("curved but not").
+            ui.painter().rect_filled(r, 0.0, pal.base);
+            ui.painter().rect_stroke(r, 0.0, egui::Stroke::new(1.0, pal.surface1), egui::StrokeKind::Inside);
             ui.painter().text(r.center(), Align2::CENTER_CENTER, &name, FontId::monospace(FONT), pal.text);
         });
     }
