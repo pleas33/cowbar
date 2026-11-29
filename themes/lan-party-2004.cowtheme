@@ -3,17 +3,17 @@ name = "lan party 2004"
 author = "cowbar"
 
 [colors]
-base     = "#3e4637"   # bar background
+base     = "#484d45"   # bar background
 surface0 = "#4c5844"   # pill background
 surface1 = "#5a6a50"   # borders
 text     = "#dfe5d3"   # text
 subtext  = "#a0aa8c"   # dim text
-accent   = "#c4b550"   # launcher, selection
+accent   = "#c3b793"   # launcher, selection
 pink     = "#d8ded3"   # clock
 red      = "#c45a42"   # errors, close
-yellow   = "#c4b550"   # RAM
+yellow   = "#ece37c"   # RAM
 green    = "#8fb04a"   # CPU
 teal     = "#8ea88a"   # volume
 lavender = "#b3bda0"   # extra
-attention = "#c45a42"   # apps wanting attention
-icons    = "#d7d7ac"   # app icons (themed icons)
+attention= "#ece37c"   # apps wanting attention
+icons    = "#c2c2b6"   # app icons (themed icons)

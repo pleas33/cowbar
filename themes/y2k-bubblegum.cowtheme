@@ -3,7 +3,7 @@ name = "y2k bubblegum"
 author = "cowbar"
 
 [colors]
-base     = "#fbe4f2"   # bar background
+base     = "#ffdef2"   # bar background
 surface0 = "#f3c8e3"   # pill background
 surface1 = "#e9acd4"   # borders
 text     = "#4a2140"   # text
@@ -15,5 +15,5 @@ yellow   = "#d49a00"   # RAM
 green    = "#3fa34d"   # CPU
 teal     = "#1f9fb3"   # volume
 lavender = "#7a6ae0"   # extra
-attention = "#d49a00"   # apps wanting attention
-icons    = "#77285b"   # app icons (themed icons)
+attention= "#d49a00"   # apps wanting attention
+icons    = "#ffc4e5"   # app icons (themed icons)
