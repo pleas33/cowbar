@@ -515,6 +515,8 @@ pub struct Menu {
     sel: Option<usize>,
     seen_focus: bool,
     first_frame: bool,
+    /// The menu has drawn once since opening (it shows from then on: no black flash).
+    drawn: bool,
     /// Where the cursor was when the menu opened.
     open_cursor: (i32, i32),
     mouse_moved: bool,
@@ -663,6 +665,28 @@ fn term_score(t: &str, e: &Entry) -> Option<i32> {
         }
     }
     best
+}
+
+/// Does something on the PC match the query by name (each word starts or is part of its name)?
+/// Matches only through keywords or loose letters don't count.
+fn named_match(entries: &[Entry], query: &str) -> bool {
+    let q = query.trim().to_lowercase();
+    const FILLER: &[&str] = &["settings", "setting", "options", "option", "windows", "win", "open", "change", "page", "my", "the"];
+    let terms: Vec<&str> = q.split_whitespace().filter(|t| !FILLER.contains(t)).collect();
+    !terms.is_empty()
+        && entries.iter().any(|e| {
+            terms.iter().all(|t| e.lname.split(|c: char| !c.is_alphanumeric()).any(|w| w.starts_with(t)) || (t.len() >= 4 && e.lname.contains(t)))
+        })
+}
+
+/// A question or a sentence: "what is", "how to", "weather tomorrow", "...?".
+fn looks_like_web(query: &str) -> bool {
+    let q = query.trim().to_lowercase();
+    const ASK: &[&str] = &[
+        "what", "whats", "what's", "how", "why", "who", "whos", "who's", "when", "where", "which", "is", "are", "can",
+        "does", "do", "should", "will", "weather", "define", "meaning", "news", "score", "price", "near",
+    ];
+    q.ends_with('?') || q.split_whitespace().next().is_some_and(|w| ASK.contains(&w)) || q.split_whitespace().count() >= 4
 }
 
 /// Entries matching every word of the query, best first.
@@ -867,6 +891,7 @@ impl Menu {
             self.sel = None;
             self.seen_focus = false;
             self.first_frame = true;
+            self.drawn = false;
             self.open_cursor = cursor_pos();
             self.mouse_moved = false;
             self.sel_by_mouse = false;
@@ -896,7 +921,11 @@ impl Menu {
             .with_always_on_top()
             .with_active(true)
             .with_position(pos)
-            .with_inner_size([440.0, 514.0]);
+            .with_inner_size([440.0, 514.0])
+            // Hidden for its very first frame: a new window is black until it has drawn once,
+            // which flashed like a console window on every Win press.
+            .with_visible(self.drawn);
+        let first_show = !self.drawn;
 
         let mut close = false;
         appbar::place_popup("cowbar-menu", self.mon, x_px, y_px, 440.0, 514.0);
@@ -971,7 +1000,13 @@ impl Menu {
                     h
                 };
                 if web_on && !web_query(&self.query).is_empty() {
-                    h.push(WEB_ROW);
+                    // A question with nothing on the PC matching it by name ("weather" only matches
+                    // Firewall's letters loosely): the web search comes first and is picked.
+                    if forced || (looks_like_web(&self.query) && !named_match(&self.entries, &self.query)) {
+                        h.insert(0, WEB_ROW);
+                    } else {
+                        h.push(WEB_ROW);
+                    }
                 }
                 if ai_on() && !web_query(&self.query).is_empty() {
                     h.push(AI_ROW);
@@ -1348,6 +1383,11 @@ impl Menu {
                 self.confirm = None;
             }
         });
+        // Drawn once while hidden: show it now, with its contents.
+        self.drawn = true;
+        if first_show {
+            ctx.request_repaint();
+        }
 
         if let Some(id) = toggle_pin {
             if let Some(pos) = self.pins.iter().position(|p| *p == id) {
@@ -1676,4 +1716,16 @@ fn icon(p: &egui::Painter, c: egui::Pos2, glyph: char, size: f32, col: Color32) 
 /// Is the pointer over `rc`?
 fn presp_hovered(rc: &egui::Rect, ui: &egui::Ui) -> bool {
     ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| rc.contains(p))
+}
+
+#[cfg(test)]
+mod web_first_tests {
+    #[test]
+    fn questions_and_weather_go_to_the_web() {
+        assert!(super::looks_like_web("weather"));
+        assert!(super::looks_like_web("how tall is everest"));
+        assert!(super::looks_like_web("best pizza near me?"));
+        assert!(!super::looks_like_web("spotify"));
+        assert!(!super::looks_like_web("firewall"));
+    }
 }

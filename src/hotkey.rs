@@ -310,6 +310,8 @@ static WIN_SPACE: AtomicBool = AtomicBool::new(true);
 static WIN_X: AtomicBool = AtomicBool::new(true);
 /// Win+X was pressed: the UI opens cowbar's Win+X menu.
 static WINX_REQUEST: AtomicBool = AtomicBool::new(false);
+/// When a Win key went down (hook time, ms), 0 when up.
+static WIN_HELD_AT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Turn cowbar's Win+X menu on or off (off = Windows' own).
 pub fn set_win_x(on: bool) {
@@ -697,12 +699,6 @@ fn dispatch(c: Cmd) {
 unsafe extern "system" fn proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if code == 0 {
         let k = unsafe { &*(lp.0 as *const KBDLLHOOKSTRUCT) };
-        if DEBUG.load(Ordering::Relaxed) {
-            debug(&format!(
-                "raw win vk={:#x} msg={:#x} flags={:#x} ours={} t={} now={}",
-                k.vkCode, wp.0, k.flags.0, k.dwExtraInfo == MAGIC, k.time, now_ms()
-            ));
-        }
         if k.dwExtraInfo != MAGIC {
             let m = wp.0 as u32;
             let down = m == WM_KEYDOWN || m == WM_SYSKEYDOWN;
@@ -718,10 +714,19 @@ unsafe extern "system" fn proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                     app_keys: APP_KEYS.load(Ordering::Relaxed),
                     desktop_keys: DESKTOP_KEYS.load(Ordering::Relaxed),
                 };
+                // Windows doesn't count a Win press this hook swallowed as held, so cowbar keeps
+                // track itself (or Win+X, Win+1... reached Windows instead of cowbar). A press
+                // older than 30 s doesn't count, in case its release was ever missed.
+                let win_down_at = WIN_HELD_AT.load(Ordering::Relaxed);
+                let tracked = win_down_at != 0 && (k.time as u64).wrapping_sub(win_down_at) < 30_000;
+                let win_held = held(VK_LWIN.0) || held(VK_RWIN.0) || tracked;
+                if matches!(k.vkCode, 0x5B | 0x5C) {
+                    WIN_HELD_AT.store(if down { (k.time as u64).max(1) } else { 0 }, Ordering::Relaxed);
+                }
                 let ev = Ev {
                     vk: k.vkCode,
                     down,
-                    win_held: held(VK_LWIN.0) || held(VK_RWIN.0),
+                    win_held,
                     ctrl: held(VK_CONTROL.0),
                     shift_or_alt: held(VK_SHIFT.0) || held(VK_MENU.0),
                     t: k.time as u64,

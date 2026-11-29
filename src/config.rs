@@ -872,3 +872,16 @@ impl Bar {
         if self.taskbar_side == "leave" && self.move_taskbar { "follow" } else { &self.taskbar_side }
     }
 }
+
+#[cfg(test)]
+mod this_pc {
+    /// Run with --ignored: does this PC's own config load?
+    #[test]
+    #[ignore]
+    fn my_config_loads() {
+        match super::load() {
+            Ok(_) => eprintln!("config loads fine"),
+            Err(e) => panic!("config error: {e}"),
+        }
+    }
+}

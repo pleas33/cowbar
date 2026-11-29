@@ -254,7 +254,9 @@ impl Cowbar {
             mons_at: Instant::now(),
             docked_height,
             loaded,
-            cfg_mtime: mtime(),
+            // A config that failed to load at startup (caught mid-save, say) is tried again soon:
+            // never stuck on the defaults for the whole session.
+            cfg_mtime: if cfg_error.is_some() { None } else { mtime() },
             cfg_checked: Instant::now(),
             cfg_error,
             applied_font: None,
@@ -388,7 +390,12 @@ impl Cowbar {
                     self.loaded.cfg.workspaces.enabled && self.loaded.cfg.workspaces.keys,
                 );
             }
-            Err(e) => self.cfg_error = Some(e),
+            Err(e) => {
+                // Keep the last good settings, and look again shortly (it may have been caught
+                // half-written).
+                self.cfg_error = Some(e);
+                self.cfg_mtime = None;
+            }
         }
     }
 
