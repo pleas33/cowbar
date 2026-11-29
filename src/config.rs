@@ -64,6 +64,8 @@ style = "full"                 # full: RAM 15.0/34G, plain: 15.0/34G, percent: R
 
 [volume]
 enabled = true
+keys_media_only = true         # volume keys change only the app playing music (Spotify, a
+                               # browser...), not your game; nothing playing = Windows volume
 
 [network]                      # connection, Wi-Fi signal, ping; warns when it drops
 enabled = true
@@ -116,7 +118,7 @@ pub struct Config {
     pub media: Media,
     pub cpu: Toggle,
     pub ram: Ram,
-    pub volume: Toggle,
+    pub volume: VolumeCfg,
     pub network: Toggle,
     pub battery: Toggle,
     pub osd: Toggle,
@@ -276,7 +278,7 @@ impl Default for Config {
             media: Media::default(),
             cpu: Toggle { enabled: true },
             ram: Ram::default(),
-            volume: Toggle { enabled: true },
+            volume: VolumeCfg::default(),
             network: Toggle { enabled: true },
             battery: Toggle { enabled: true },
             osd: Toggle { enabled: true },
@@ -561,4 +563,21 @@ pub fn fmt_time(now: &chrono::DateTime<chrono::Local>, fmt: &str) -> String {
         return "bad format".into();
     }
     s
+}
+
+#[derive(Deserialize, Clone)]
+#[serde(default, deny_unknown_fields)]
+pub struct VolumeCfg {
+    pub enabled: bool,
+    /// The volume keys change only the app that's playing (see `appvol`).
+    pub keys_media_only: bool,
+}
+
+impl Default for VolumeCfg {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            keys_media_only: true,
+        }
+    }
 }

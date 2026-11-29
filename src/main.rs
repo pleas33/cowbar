@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod appbar;
+mod appvol;
 mod audio;
 mod config;
 mod fullscreen;
@@ -298,6 +299,7 @@ impl Cowbar {
             me.loaded.cfg.workspaces.enabled && me.loaded.cfg.workspaces.keys,
         );
         hotkey::set_media_keys(me.loaded.cfg.osd.enabled);
+        appvol::set_enabled(me.loaded.cfg.volume.keys_media_only);
         hotkey::start(cc.egui_ctx.clone());
         startguard::set_enabled(me.loaded.cfg.launcher.block_start);
         startguard::start();
@@ -330,6 +332,7 @@ impl Cowbar {
                 fullscreen::set_enabled(self.loaded.cfg.bar.hide_in_fullscreen);
                 startguard::set_enabled(self.loaded.cfg.launcher.block_start);
                 hotkey::set_media_keys(self.loaded.cfg.osd.enabled);
+                appvol::set_enabled(self.loaded.cfg.volume.keys_media_only);
                 hotkey::configure(
                     self.loaded.cfg.launcher.win_space,
                     self.loaded.cfg.launcher.block_start,
@@ -512,9 +515,13 @@ impl Cowbar {
         if ev != self.osd_seen {
             self.osd_seen = ev;
             if let Some((pct, muted)) = hotkey::VOLUME_NOW.lock().ok().and_then(|v| *v) {
-                self.vol_val = Some((pct, muted));
-                self.vol_touched = Instant::now();
-                self.osd.show_now(osd::Show::Volume { pct, muted }, mon, y);
+                let app = hotkey::VOLUME_APP_NAME.lock().ok().and_then(|a| a.clone());
+                // The volume pill shows the main volume: only an app-less change moves it.
+                if app.is_none() {
+                    self.vol_val = Some((pct, muted));
+                    self.vol_touched = Instant::now();
+                }
+                self.osd.show_now(osd::Show::Volume { pct, muted, app }, mon, y);
             }
         }
         if let Some(k) = hotkey::take_media_cmd() {

@@ -242,6 +242,8 @@ static MEDIA_CMD: AtomicU8 = AtomicU8::new(0);
 /// Bumped after every volume key, once the new volume has been applied.
 pub static VOLUME_EVENT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 pub static VOLUME_NOW: Mutex<Option<(u32, bool)>> = Mutex::new(None);
+/// Which app the last volume key changed ("Spotify"), or None for the main Windows volume.
+pub static VOLUME_APP_NAME: Mutex<Option<String>> = Mutex::new(None);
 
 pub const VK_VOLUME_MUTE: u32 = 0xAD;
 pub const VK_VOLUME_DOWN: u32 = 0xAE;
@@ -274,9 +276,19 @@ fn start_media_worker() {
         for vk in rx {
             match vk {
                 VK_VOLUME_UP | VK_VOLUME_DOWN | VK_VOLUME_MUTE => {
-                    vol.apply_key(vk);
+                    // The playing app's own volume if there is one, else the main volume.
+                    let (now, app) = match crate::appvol::apply_key(vk) {
+                        Some((pct, muted, app)) => (Some((pct, muted)), Some(app)),
+                        None => {
+                            vol.apply_key(vk);
+                            (vol.read(), None)
+                        }
+                    };
+                    if let Ok(mut a) = VOLUME_APP_NAME.lock() {
+                        *a = app;
+                    }
                     if let Ok(mut v) = VOLUME_NOW.lock() {
-                        *v = vol.read();
+                        *v = now;
                     }
                     VOLUME_EVENT.fetch_add(1, Ordering::SeqCst);
                 }

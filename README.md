@@ -24,6 +24,13 @@ modules.
 - **Network pill**: link type, Wi-Fi signal and live ping; yellow when unstable, red when the
   connection drops. Click it for loss, traffic, a ping graph and a log of recent drops
 - **Battery pill** on machines with a battery
+- **Volume mixer**: click the volume pill for the main volume plus a slider and mute for every
+  app playing sound (Spotify, your game, Discord, ...)
+- **Volume keys control the music**: the volume keys (or knob) change only the app that's
+  playing, so your game keeps its volume; nothing playing = Windows volume
+  (`[volume] keys_media_only = false` turns it off)
+- **Windows matches your theme**: other apps' title bars, the accent color and dark/light mode
+  follow the cowbar theme (`[bar] match_windows = false` puts your own colors back)
 - **Volume and media key pop-up**: cowbar's own, themed, instead of Windows' (`[osd]` in the config)
 - **Updates itself**: an update pill appears when a new version is out; click it and cowbar
   downloads the setup, installs it and restarts (`[update] check = false` turns it off)

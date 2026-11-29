@@ -22,7 +22,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, GetIconInfo, GetWindow, GetWindowLongW, GetWindowTextW,
     GetWindowThreadProcessId, HICON, ICON_BIG, ICON_SMALL2, ICONINFO, IsIconic, IsWindowVisible,
     SMTO_ABORTIFHUNG, SW_MINIMIZE, SW_RESTORE, SendMessageTimeoutW, SetForegroundWindow,
-    ShowWindow, WM_GETICON, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+    ShowWindowAsync, WM_GETICON, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, PostMessageW, WM_CLOSE};
 use windows::core::{BOOL, PCWSTR, PWSTR};
@@ -263,7 +263,7 @@ pub fn focus(hwnd_raw: isize) {
     unsafe {
         let hwnd = HWND(hwnd_raw as *mut _);
         if IsIconic(hwnd).as_bool() {
-            let _ = ShowWindow(hwnd, SW_RESTORE);
+            let _ = ShowWindowAsync(hwnd, SW_RESTORE);
         }
         let _ = SetForegroundWindow(hwnd);
     }
@@ -405,10 +405,10 @@ pub fn activate(task: &Task) {
     unsafe {
         let hwnd = HWND(task.hwnd as *mut _);
         if task.focused {
-            let _ = ShowWindow(hwnd, SW_MINIMIZE);
+            let _ = ShowWindowAsync(hwnd, SW_MINIMIZE);
         } else {
             if IsIconic(hwnd).as_bool() {
-                let _ = ShowWindow(hwnd, SW_RESTORE);
+                let _ = ShowWindowAsync(hwnd, SW_RESTORE);
             }
             let _ = SetForegroundWindow(hwnd);
         }

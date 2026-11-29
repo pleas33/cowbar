@@ -17,7 +17,8 @@ const HOLD: Duration = Duration::from_millis(1400);
 
 #[derive(Clone)]
 pub enum Show {
-    Volume { pct: u32, muted: bool },
+    /// `app`: the app whose own volume changed ("Spotify"), None for the main Windows volume.
+    Volume { pct: u32, muted: bool, app: Option<String> },
     Media { icon: MediaIcon, text: String },
 }
 
@@ -137,9 +138,18 @@ impl Osd {
                 let alpha = t;
                 let icon_c = egui::pos2(rect.left() + 28.0, rect.center().y);
                 match &what {
-                    Show::Volume { pct, muted } => {
+                    Show::Volume { pct, muted, app } => {
                         let col = if *muted { pal.red } else { pal.teal };
                         speaker(&p, icon_c, col.gamma_multiply(alpha), *muted, *pct);
+                        if let Some(app) = app {
+                            p.text(
+                                egui::pos2(rect.left() + 54.0, rect.center().y - 7.0),
+                                Align2::LEFT_BOTTOM,
+                                app,
+                                FontId::proportional(11.0),
+                                pal.subtext.gamma_multiply(alpha),
+                            );
+                        }
                         let track = egui::Rect::from_min_max(
                             egui::pos2(rect.left() + 54.0, rect.center().y - 3.0),
                             egui::pos2(rect.right() - 58.0, rect.center().y + 3.0),

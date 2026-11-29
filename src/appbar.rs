@@ -291,6 +291,24 @@ pub struct AppBarGuard {
     rc: RECT,
     /// cowbar set this monitor's work area itself (see `keep_work_area`): put it back on drop.
     work_set: bool,
+    /// When cowbar last set the work area, and how long to wait before the next try. If Explorer
+    /// puts its own work area straight back, setting ours again would start a loop: each change
+    /// makes Explorer's taskbars re-dock and recompute it (seen at 4x a second, a whole CPU core
+    /// in Explorer). So each quick revert doubles the wait, up to a minute.
+    work_last: Option<std::time::Instant>,
+    work_backoff: std::time::Duration,
+}
+
+const WORK_BACKOFF_MIN: std::time::Duration = std::time::Duration::from_secs(1);
+const WORK_BACKOFF_MAX: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// The next wait after a set at `last`: double it if Explorer undid the last one within 10 s,
+/// back to the minimum if ours held for a while.
+fn next_backoff(since_last: Option<std::time::Duration>, cur: std::time::Duration) -> std::time::Duration {
+    match since_last {
+        Some(d) if d < std::time::Duration::from_secs(10) => (cur * 2).min(WORK_BACKOFF_MAX),
+        _ => WORK_BACKOFF_MIN,
+    }
 }
 
 impl AppBarGuard {
@@ -335,6 +353,8 @@ impl AppBarGuard {
             hwnd,
             rc: RECT::default(),
             work_set: false,
+            work_last: None,
+            work_backoff: WORK_BACKOFF_MIN,
         }
     }
 
@@ -407,6 +427,13 @@ impl AppBarGuard {
             if mi.rcWork.top >= self.rc.bottom && mi.rcWork.bottom == mi.rcMonitor.bottom {
                 return;
             }
+            // Wrong again: wait out the backoff, and lengthen it if Explorer undid ours quickly.
+            let since = self.work_last.map(|t| t.elapsed());
+            if since.is_some_and(|d| d < self.work_backoff) {
+                return;
+            }
+            self.work_backoff = next_backoff(since, self.work_backoff);
+            self.work_last = Some(std::time::Instant::now());
             let mut work = mi.rcWork;
             work.top = work.top.max(self.rc.bottom);
             work.bottom = mi.rcMonitor.bottom;
@@ -669,5 +696,23 @@ pub fn install_ctrl_handler() {
     unsafe {
         let handler: PHANDLER_ROUTINE = Some(ctrl_handler);
         let _ = SetConsoleCtrlHandler(handler, true);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn a_work_area_fight_backs_off_to_a_minute() {
+        let mut b = WORK_BACKOFF_MIN;
+        for _ in 0..10 {
+            b = next_backoff(Some(Duration::from_millis(300)), b);
+        }
+        assert_eq!(b, WORK_BACKOFF_MAX);
+        // Ours held for a while: Explorer changing it later isn't a fight.
+        assert_eq!(next_backoff(Some(Duration::from_secs(30)), b), WORK_BACKOFF_MIN);
+        assert_eq!(next_backoff(None, b), WORK_BACKOFF_MIN);
     }
 }

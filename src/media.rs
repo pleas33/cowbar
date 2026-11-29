@@ -76,6 +76,17 @@ impl Media {
     }
 }
 
+/// The app the volume keys control (see `appvol`): one that is playing, preferring what the main
+/// bar shows, else what the main bar shows even if paused. None = no media app at all.
+pub static VOLUME_APP: Mutex<Option<String>> = Mutex::new(None);
+
+/// Index into `apps` (app id, playing) of the volume keys' target; `main` is the main bar's.
+fn volume_target(apps: &[(&str, bool)], main: Option<usize>) -> Option<usize> {
+    main.filter(|&i| apps.get(i).is_some_and(|a| a.1))
+        .or_else(|| apps.iter().position(|a| a.1))
+        .or(main)
+}
+
 fn app_id(s: &Session) -> String {
     s.SourceAppUserModelId().map(|h| h.to_string()).unwrap_or_default()
 }
@@ -158,6 +169,13 @@ fn worker(
         let picks: Vec<Option<&str>> = picked.iter().map(|p| p.as_deref()).collect();
         let mut shown = assign(&apps, current.as_deref(), &picks, n);
         drop(picks);
+        let playing: Vec<(&str, bool)> =
+            all.iter().map(|(_, n)| (n.app.as_str(), n.playing)).collect();
+        let target = volume_target(&playing, shown.first().copied().flatten())
+            .map(|i| all[i].1.app.clone());
+        if let Ok(mut g) = VOLUME_APP.lock() {
+            *g = target;
+        }
 
         if let Some((bar, c)) = cmd
             && bar < n
@@ -242,6 +260,20 @@ mod tests {
         let apps = ["Spotify.exe", "Chrome"];
         assert_eq!(ids_assign(&apps, Some("Spotify.exe"), &[], 2), vec![Some(0), Some(1)]);
         assert_eq!(ids_assign(&apps, Some("Chrome"), &[], 2), vec![Some(1), Some(0)]);
+    }
+
+    #[test]
+    fn the_volume_keys_follow_what_is_playing() {
+        let apps = [("Spotify.exe", false), ("Chrome", true)];
+        // The main bar shows paused Spotify, but Chrome is the one playing.
+        assert_eq!(volume_target(&apps, Some(0)), Some(1));
+        // Both playing: what the main bar shows wins.
+        let both = [("Spotify.exe", true), ("Chrome", true)];
+        assert_eq!(volume_target(&both, Some(0)), Some(0));
+        // Nothing playing: what the main bar shows.
+        let none = [("Spotify.exe", false)];
+        assert_eq!(volume_target(&none, Some(0)), Some(0));
+        assert_eq!(volume_target(&[], None), None);
     }
 
     #[test]
