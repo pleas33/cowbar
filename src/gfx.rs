@@ -190,13 +190,32 @@ pub fn failed() -> bool {
     }
     CONFIRMED.store(true, Ordering::SeqCst); // the startup timer has nothing left to do
     save_as(idx + 1, Status::Next);
+    spawn_successor();
+    true
+}
+
+/// Whether this run's setup has proven itself (the startup trial is over).
+pub fn confirmed() -> bool {
+    CONFIRMED.load(Ordering::SeqCst)
+}
+
+/// Start a fresh copy that takes over once this one is gone, after a freeze (health.rs).
+/// `next_setup`: also move on to the next graphics setup, in case the graphics are the cause.
+pub fn relaunch(next_setup: bool) {
+    CONFIRMED.store(true, Ordering::SeqCst);
+    if next_setup {
+        save_as((CURRENT.load(Ordering::Relaxed) + 1) % ORDER.len(), Status::Next);
+    }
+    spawn_successor();
+}
+
+fn spawn_successor() {
     if let Ok(exe) = std::env::current_exe() {
         let _ = std::process::Command::new(exe)
             .arg("--after")
             .arg(std::process::id().to_string())
             .spawn();
     }
-    true
 }
 
 /// This setup didn't get the bar drawing in time: restart with the next one. After the last one

@@ -3,9 +3,12 @@
 //! the function name when the symbols are there) to `%APPDATA%\cowbar\hang-<time>.txt`, so a
 //! freeze leaves evidence instead of just "not responding".
 //!
-//! It never kills or restarts anything by itself: a UI that is merely slow (a huge window list,
-//! the PC under load) must not be torn down. Recovery is the user's choice, and the watchdog
-//! process still restores the taskbar whatever happens.
+//! A freeze that lasts `RECOVER_AFTER` (far beyond any slow frame: the bar repaints twice a
+//! second) is treated as a deadlock, and cowbar recovers by itself rather than leave the PC with
+//! no taskbar: it starts a fresh copy and ends this one (the watchdog puts the Windows taskbar
+//! back in between). A second freeze soon after also moves to the next graphics setup, in case
+//! the GPU is the cause; after several, cowbar stops restarting and just exits, so the Windows
+//! taskbar comes back. Freezes during the startup trial are gfx.rs's to handle, not ours.
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -33,6 +36,68 @@ static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
 /// A frozen UI is declared after this long without a heartbeat. The bar repaints at least twice a
 /// second, so five seconds of silence is a real stall, not a slow frame.
 pub const STALL_AFTER: Duration = Duration::from_secs(5);
+
+/// A freeze this long is a deadlock, not a slow frame: recover (see the module docs).
+pub const RECOVER_AFTER: Duration = Duration::from_secs(12);
+
+/// Freezes are counted over this window (seconds) to decide how to recover.
+const RECOVERY_WINDOW_S: u64 = 10 * 60;
+
+#[derive(Debug, PartialEq, Eq)]
+enum Recovery {
+    /// Restart with the same graphics setup.
+    Restart,
+    /// Restart on the next graphics setup.
+    NextSetup,
+    /// Too many freezes: just exit so the Windows taskbar comes back.
+    GiveUp,
+}
+
+/// What to do about a freeze, given how many happened within the window (this one included).
+fn plan(freezes_in_window: usize) -> Recovery {
+    match freezes_in_window {
+        0 | 1 => Recovery::Restart,
+        2 | 3 => Recovery::NextSetup,
+        _ => Recovery::GiveUp,
+    }
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// The freeze times still inside the window, with `now` added. Kept in `recoveries.txt`, one
+/// Unix time per line, so the count survives the restarts it causes.
+fn record_freeze(previous: &str, now: u64) -> Vec<u64> {
+    let mut v: Vec<u64> = previous
+        .lines()
+        .filter_map(|l| l.trim().parse().ok())
+        .filter(|&t: &u64| t <= now && now - t < RECOVERY_WINDOW_S)
+        .collect();
+    v.push(now);
+    v
+}
+
+fn recover() {
+    let path = crate::config::path().with_file_name("recoveries.txt");
+    let times = record_freeze(&std::fs::read_to_string(&path).unwrap_or_default(), unix_now());
+    let text: String = times.iter().map(|t| format!("{t}\n")).collect();
+    let _ = std::fs::write(&path, text);
+    let what = plan(times.len());
+    eprintln!("cowbar: UI frozen for {:?}, recovering: {what:?}", silence());
+    match what {
+        Recovery::Restart => crate::gfx::relaunch(false),
+        Recovery::NextSetup => crate::gfx::relaunch(true),
+        Recovery::GiveUp => {}
+    }
+    // The UI thread is stuck, so a normal exit would hang too. The watchdog restores the taskbar.
+    unsafe {
+        use windows::Win32::System::Threading::TerminateProcess;
+        let _ = TerminateProcess(GetCurrentProcess(), 4);
+    }
+}
 
 fn now_ms() -> u64 {
     START.get_or_init(Instant::now).elapsed().as_millis() as u64
@@ -75,6 +140,9 @@ pub fn start() {
                     if reported_for != Some(beat) {
                         reported_for = Some(beat);
                         write_report(silence());
+                    }
+                    if silence() > RECOVER_AFTER && crate::gfx::confirmed() {
+                        recover();
                     }
                 } else {
                     reported_for = None;
@@ -274,6 +342,24 @@ unsafe fn walk(proc: HANDLE, th: HANDLE) -> Result<Vec<String>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repeated_freezes_escalate_then_give_up() {
+        assert_eq!(plan(1), Recovery::Restart);
+        assert_eq!(plan(2), Recovery::NextSetup);
+        assert_eq!(plan(3), Recovery::NextSetup);
+        assert_eq!(plan(4), Recovery::GiveUp);
+    }
+
+    #[test]
+    fn only_recent_freezes_count() {
+        let now = 1_000_000;
+        let old = now - RECOVERY_WINDOW_S - 1;
+        let recent = now - 60;
+        let prev = format!("{old}\n{recent}\ngarbage\n{}\n", now + 5000);
+        assert_eq!(record_freeze(&prev, now), vec![recent, now]);
+        assert_eq!(record_freeze("", now), vec![now]);
+    }
 
     #[test]
     fn silence_grows_until_the_next_beat() {
