@@ -263,6 +263,23 @@ const SETTINGS: &[(&str, &str, &str)] = &[
         "ms-settings:workplace",
         "organization connect",
     ),
+    // More pages people look for.
+    ("Volume mixer", "ms-settings:apps-volume", "sound app volume output per app mixer"),
+    ("Sound devices", "ms-settings:sound-devices", "speakers headphones microphone output input"),
+    ("Graphics", "ms-settings:display-advancedgraphics", "gpu graphics performance preference game"),
+    ("HDR", "ms-settings:display-hdr", "hdr high dynamic range display video"),
+    ("Focus", "ms-settings:quiethours", "focus assist do not disturb dnd quiet hours"),
+    ("Backup", "ms-settings:backup", "onedrive back up files restore"),
+    ("Phone Link", "ms-settings:mobile-devices", "phone android iphone mobile link"),
+    ("Captures", "ms-settings:gaming-captures", "game clips screenshots record capture"),
+    ("Find my device", "ms-settings:findmydevice", "lost stolen locate"),
+    ("Device encryption", "ms-settings:deviceencryption", "bitlocker encrypt security"),
+    ("Windows Insider Program", "ms-settings:windowsinsider", "preview builds beta"),
+    ("Delivery optimization", "ms-settings:delivery-optimization", "update download bandwidth"),
+    ("Energy recommendations", "ms-settings:energyrecommendations", "power saving eco battery"),
+    ("Text input", "ms-settings:personalization-textinput", "touch keyboard emoji themes ime"),
+    ("Privacy & security", "ms-settings:privacy-general", "ads advertising id tracking permissions"),
+    ("Advanced keyboard settings", "ms-settings:keyboard-advanced", "input method language bar keyboard"),
     // Time & language
     (
         "Date & time",
@@ -504,6 +521,8 @@ pub struct Menu {
     /// The highlight came from hovering (not arrows or typing): it goes when the mouse leaves.
     sel_by_mouse: bool,
     confirm: Option<&'static str>,
+    /// The power row shows lock / sleep / restart / shut down (after the power button).
+    power_open: bool,
     dbg_focus: Option<bool>,
     /// When the menu last closed.
     closed_at: Option<std::time::Instant>,
@@ -650,11 +669,18 @@ fn term_score(t: &str, e: &Entry) -> Option<i32> {
 fn search(entries: &[Entry], pins: &[String], query: &str) -> Vec<usize> {
     let q = query.trim().to_lowercase();
     let terms: Vec<&str> = q.split_whitespace().collect();
+    // "taskbar settings", "open sound", "change wallpaper": words like these just say "a Windows
+    // setting", so any setting page matches them (when there's a real word to search for too).
+    const FILLER: &[&str] = &["settings", "setting", "options", "option", "windows", "win", "open", "change", "page", "my", "the"];
+    let has_real = terms.iter().any(|t| !FILLER.contains(t));
     let mut scored: Vec<(i32, bool, usize)> = Vec::new();
     for (i, e) in entries.iter().enumerate() {
         let mut total = 0;
         let mut ok = true;
         for t in &terms {
+            if has_real && FILLER.contains(t) && e.is_setting() {
+                continue;
+            }
             match term_score(t, e) {
                 Some(s) => total += s,
                 None => {
@@ -846,6 +872,7 @@ impl Menu {
             self.sel_by_mouse = false;
             self.focus_tries = 40;
             self.confirm = None;
+            self.power_open = false;
         }
     }
 
@@ -1234,12 +1261,13 @@ impl Menu {
                     .max_rect(row_rect)
                     .layout(egui::Layout::left_to_right(egui::Align::Center)),
             );
-            let mut avail = row_rect.width();
+            // Your account (if shown) and a small power button at the right, which opens a
+            // little list above it: lock, sleep, restart, shut down.
+            let pw = 30.0;
             if self.show_account {
-                // Your account: a letter in a circle and the name. Click: Windows' account page.
+                // Your account: a letter in a circle and the full name. Click: account page.
                 let name = account_name();
-                let aw = 138.0;
-                avail -= aw + 6.0;
+                let aw = row_rect.width() - pw - 6.0;
                 let (rc, resp) = prow.allocate_exact_size(egui::vec2(aw, 28.0), Sense::click());
                 if resp.hovered() {
                     prow.painter().rect_filled(rc, 3.0, pal.surface0);
@@ -1248,60 +1276,76 @@ impl Menu {
                 prow.painter().circle_filled(c, 10.0, pal.surface1);
                 let initial: String = name.chars().next().map(|ch| ch.to_uppercase().collect()).unwrap_or_default();
                 prow.painter().text(c, Align2::CENTER_CENTER, initial, FontId::monospace(12.0), pal.text);
-                let max = 13;
+                let max = ((aw - 40.0) / 7.3).max(4.0) as usize;
                 let shown = if name.chars().count() > max {
                     format!("{}…", name.chars().take(max - 1).collect::<String>())
                 } else {
                     name.clone()
                 };
-                prow.painter().text(
-                    egui::pos2(rc.left() + 30.0, rc.center().y),
-                    Align2::LEFT_CENTER,
-                    shown,
-                    FontId::monospace(12.0),
-                    pal.text,
-                );
+                prow.painter().text(egui::pos2(rc.left() + 30.0, rc.center().y), Align2::LEFT_CENTER, shown, FontId::monospace(12.0), pal.text);
                 if resp.on_hover_text(&name).clicked() {
                     act = Some("account");
                 }
                 prow.add_space(6.0);
+            } else {
+                prow.add_space(row_rect.width() - pw);
             }
-            let w = (avail - 3.0 * 6.0) / 4.0;
-            for (key, label, col) in [
-                ("lock", "Lock", pal.teal),
-                ("sleep", "Sleep", pal.lavender),
-                ("restart", "Restart", pal.yellow),
-                ("shutdown", "Shutdown", pal.red),
-            ] {
+            let (prc, presp) = prow.allocate_exact_size(egui::vec2(pw, 28.0), Sense::click());
+            let lit = presp.hovered() || self.power_open;
+            if lit {
+                prow.painter().rect_filled(prc, 3.0, pal.surface0);
+            }
+            icon(prow.painter(), prc.center(), '\u{E7E8}', 15.0, if lit { pal.red } else { pal.subtext });
+            if presp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("power").clicked() {
+                self.power_open = !self.power_open;
+                self.confirm = None;
+            }
+            if !self.power_open {
+                return;
+            }
+            // The list, just above the button.
+            const ROW: f32 = 30.0;
+            let items = [
+                ("lock", '\u{E72E}', "Lock", "Lock", pal.text),
+                ("sleep", '\u{E708}', "Sleep", "Sleep", pal.text),
+                ("restart", '\u{E777}', "Restart", "Restart now?", pal.yellow),
+                ("shutdown", '\u{E7E8}', "Shut down", "Shut down now?", pal.red),
+            ];
+            let panel = egui::Rect::from_min_size(
+                egui::pos2(row_rect.right() - 170.0, row_rect.top() - 8.0 - items.len() as f32 * ROW - 8.0),
+                egui::vec2(170.0, items.len() as f32 * ROW + 8.0),
+            );
+            let p = ui.painter();
+            p.rect_filled(panel, 4.0, pal.base);
+            p.rect_stroke(panel, 4.0, egui::Stroke::new(1.0, pal.surface1), egui::StrokeKind::Inside);
+            let mut inside = false;
+            for (i, (key, glyph, label, ask, col)) in items.into_iter().enumerate() {
+                let rc = egui::Rect::from_min_size(panel.min + egui::vec2(4.0, 4.0 + i as f32 * ROW), egui::vec2(panel.width() - 8.0, ROW - 2.0));
+                let r = ui.interact(rc, ui.scope_id().with(("power", key)), Sense::click());
+                inside |= r.hovered();
                 let asked = self.confirm == Some(key);
-                let (rc, resp) = prow.allocate_exact_size(egui::vec2(w, 28.0), Sense::click());
-                let fill = if asked {
-                    col
-                } else if resp.hovered() {
-                    pal.surface1
-                } else {
-                    pal.surface0
-                };
-                prow.painter().rect_filled(rc, 3.0, fill);
-                let (txt, fg): (&str, Color32) = if asked {
-                    ("confirm?", pal.base)
-                } else {
-                    (label, col)
-                };
-                prow.painter().text(
-                    rc.center(),
-                    Align2::CENTER_CENTER,
-                    txt,
-                    FontId::monospace(12.0),
-                    fg,
-                );
-                if resp.clicked() {
+                if asked {
+                    p.rect_filled(rc, 3.0, col.gamma_multiply(0.25));
+                } else if r.hovered() {
+                    p.rect_filled(rc, 3.0, pal.surface0);
+                }
+                let fg = if asked || key == "shutdown" || key == "restart" { col } else { pal.text };
+                icon(p, egui::pos2(rc.left() + 16.0, rc.center().y), glyph, 14.0, fg);
+                p.text(egui::pos2(rc.left() + 34.0, rc.center().y), Align2::LEFT_CENTER, if asked { ask } else { label }, FontId::monospace(12.0), fg);
+                if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    // Restart and shut down ask once more first.
                     if matches!(key, "restart" | "shutdown") && !asked {
                         self.confirm = Some(key);
                     } else {
                         act = Some(key);
+                        self.power_open = false;
                     }
                 }
+            }
+            // A click anywhere else closes the list.
+            if !inside && !presp_hovered(&prc, ui) && ui.input(|i| i.pointer.any_click()) {
+                self.power_open = false;
+                self.confirm = None;
             }
         });
 
@@ -1604,4 +1648,32 @@ mod ai_tests {
         assert_eq!(super::ai_url("google", "why is the sky blue"), "https://www.google.com/search?udm=50&q=why+is+the+sky+blue");
         assert_eq!(super::ai_url("chatgpt", "hi"), "https://chatgpt.com/?q=hi");
     }
+}
+
+/// A symbol from Windows' own icon font (Segoe Fluent Icons / MDL2 Assets), so it looks like
+/// Windows draws it; a plain ring-and-line power sign if that font isn't there.
+fn icon(p: &egui::Painter, c: egui::Pos2, glyph: char, size: f32, col: Color32) {
+    let family = egui::FontFamily::Name("icons".into());
+    let have = p.ctx().fonts(|f| f.families().contains(&family));
+    if have {
+        p.text(c, Align2::CENTER_CENTER, glyph, FontId::new(size, family), col);
+        return;
+    }
+    let r = size * 0.45;
+    let stroke = egui::Stroke::new(1.5, col);
+    let start = -std::f32::consts::FRAC_PI_2 + 0.65;
+    let end = start + std::f32::consts::TAU - 1.3;
+    let pts: Vec<egui::Pos2> = (0..=24)
+        .map(|i| {
+            let a = start + (end - start) * i as f32 / 24.0;
+            egui::pos2(c.x + r * a.cos(), c.y + r * a.sin())
+        })
+        .collect();
+    p.add(egui::Shape::line(pts, stroke));
+    p.line_segment([egui::pos2(c.x, c.y - r - 1.5), egui::pos2(c.x, c.y - 1.0)], stroke);
+}
+
+/// Is the pointer over `rc`?
+fn presp_hovered(rc: &egui::Rect, ui: &egui::Ui) -> bool {
+    ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| rc.contains(p))
 }

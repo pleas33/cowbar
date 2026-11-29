@@ -167,9 +167,75 @@ pub fn switch(from: usize, to: usize) {
     } else {
         (VK_LEFT.0, from - to)
     };
-    for _ in 0..n {
+    let mut at = from;
+    for step in 0..n {
         chord(&[VK_LWIN.0, VK_CONTROL.0], key);
-        // Explorer drops presses that arrive while its slide animation is running.
-        std::thread::sleep(std::time::Duration::from_millis(250));
+        if step + 1 == n {
+            break;
+        }
+        // Explorer drops presses that arrive mid-slide: wait until it has actually moved on
+        // (usually well under the old fixed quarter second), so the steps chain smoothly.
+        let next = if to > from { at + 1 } else { at.saturating_sub(1) };
+        let t0 = std::time::Instant::now();
+        while read().current != next && t0.elapsed() < std::time::Duration::from_millis(450) {
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(40));
+        at = next;
+    }
+}
+
+/// Each desktop's name as Windows has it ("Desktop 1", or the name it was given).
+pub fn names(count: usize) -> Vec<String> {
+    const BASE: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\VirtualDesktops";
+    let ids = read_binary(BASE, "VirtualDesktopIDs").unwrap_or_default();
+    (0..count)
+        .map(|i| {
+            ids.get(i * 16..i * 16 + 16)
+                .and_then(|b| read_string(&format!(r"{BASE}\Desktops\{}", guid(b)), "Name"))
+                .filter(|n| !n.trim().is_empty())
+                .unwrap_or_else(|| format!("Desktop {}", i + 1))
+        })
+        .collect()
+}
+
+/// A desktop id as the registry spells it: {xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx}.
+fn guid(b: &[u8]) -> String {
+    format!(
+        "{{{:02X}{:02X}{:02X}{:02X}-{:02X}{:02X}-{:02X}{:02X}-{:02X}{:02X}-{:02X}{:02X}{:02X}{:02X}{:02X}{:02X}}}",
+        b[3], b[2], b[1], b[0], b[5], b[4], b[7], b[6], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]
+    )
+}
+
+fn read_string(subkey: &str, value: &str) -> Option<String> {
+    use windows::Win32::System::Registry::RRF_RT_REG_SZ;
+    let (sk, v) = (wide(subkey), wide(value));
+    let mut buf = [0u16; 260];
+    let mut len = (buf.len() * 2) as u32;
+    unsafe {
+        let r = RegGetValueW(
+            HKEY_CURRENT_USER,
+            PCWSTR(sk.as_ptr()),
+            PCWSTR(v.as_ptr()),
+            RRF_RT_REG_SZ,
+            None,
+            Some(buf.as_mut_ptr() as *mut c_void),
+            Some(&mut len),
+        );
+        if r.0 != 0 {
+            return None;
+        }
+    }
+    let n = buf.iter().position(|c| *c == 0).unwrap_or(buf.len());
+    Some(String::from_utf16_lossy(&buf[..n]))
+}
+
+#[cfg(test)]
+mod name_tests {
+    #[test]
+    fn desktop_ids_are_spelled_like_the_registry() {
+        let b = [0x33, 0x22, 0x11, 0x00, 0x55, 0x44, 0x77, 0x66, 0x88, 0x99, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF];
+        assert_eq!(super::guid(&b), "{00112233-4455-6677-8899-AABBCCDDEEFF}");
+        assert_eq!(super::names(1).len(), 1);
     }
 }

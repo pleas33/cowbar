@@ -8,6 +8,8 @@ mod browser;
 mod attention;
 mod audio;
 mod calendar;
+mod centertitle;
+mod deskpop;
 mod config;
 mod fullscreen;
 mod gfx;
@@ -93,6 +95,10 @@ struct Cowbar {
     desktop_toggled_at: Instant,
     /// (desktop being shown, desktop the user right-clicked) while the "Close desktop" menu is up.
     pending_close: Option<(usize, usize)>,
+    /// The "+" pop-up listing the virtual desktops.
+    deskpop: deskpop::DesktopPopup,
+    /// The desktop just clicked, shown as current at once while Windows slides over to it.
+    desk_target: Option<(usize, Instant)>,
     menu: menu::Menu,
     media: media::Media,
     scripts: scripts::Scripts,
@@ -234,9 +240,8 @@ impl Cowbar {
         let updater = update::Updater::start(cc.egui_ctx.clone(), loaded.cfg.update.check && !cfg!(feature = "store"));
         let mons = read_monitors();
         appbar::set_bottom(loaded.cfg.bar.position == "bottom");
-        if loaded.cfg.bar.move_taskbar {
-            std::thread::spawn(|| appbar::move_taskbar_to_match());
-        }
+        let side = loaded.cfg.bar.taskbar_side().to_string();
+        std::thread::spawn(move || appbar::move_taskbar(&side));
         let mut guard = appbar::AppBarGuard::register(hwnd);
         appbar::take_over_taskbar(hwnd, loaded.cfg.bar.hide_taskbar);
         let primary_h = docked_height;
@@ -306,6 +311,8 @@ impl Cowbar {
             desktop_up: false,
             desktop_toggled_at: Instant::now() - Duration::from_secs(5),
             pending_close: None,
+            deskpop: deskpop::DesktopPopup::default(),
+            desk_target: None,
         };
         me.scripts.apply(&me.loaded.cfg.custom, &cc.egui_ctx);
         hotkey::configure(
@@ -361,10 +368,11 @@ impl Cowbar {
                     appbar::set_bottom(bottom);
                     self.guard.place_on(self.mons[0], self.docked_height);
                     self.guards.clear();
-                    if self.loaded.cfg.bar.move_taskbar {
-                        std::thread::spawn(|| appbar::move_taskbar_to_match());
-                    }
                 }
+                // The bar moved, or the taskbar choice changed: put the taskbar where it belongs
+                // (nothing happens when it's already there).
+                let side = self.loaded.cfg.bar.taskbar_side().to_string();
+                std::thread::spawn(move || appbar::move_taskbar(&side));
                 fullscreen::set_enabled(self.loaded.cfg.bar.hide_in_fullscreen);
                 startguard::set_enabled(self.loaded.cfg.launcher.block_start);
                 hotkey::set_media_keys(self.loaded.cfg.osd.enabled);
@@ -455,6 +463,15 @@ impl Cowbar {
                     self.cfg_error =
                         Some(format!("font not found: {path} (using the default font)"));
                 }
+            }
+            // Windows' own icon font (power and other symbols, the same ones Windows draws):
+            // Segoe Fluent Icons on Windows 11, Segoe MDL2 Assets on Windows 10.
+            if let Some(bytes) = [r"C:\Windows\Fonts\SegoeIcons.ttf", r"C:\Windows\Fonts\segmdl2.ttf"]
+                .iter()
+                .find_map(|p| std::fs::read(p).ok())
+            {
+                fonts.font_data.insert("icons".into(), std::sync::Arc::new(egui::FontData::from_owned(bytes)));
+                fonts.families.insert(egui::FontFamily::Name("icons".into()), vec!["icons".into()]);
             }
             ctx.set_fonts(fonts);
             self.applied_font = Some(want);
@@ -1373,7 +1390,16 @@ impl Cowbar {
                     .layout(Layout::left_to_right(Align::Center)),
             );
             ws.spacing_mut().item_spacing.x = ws_gap;
-            let d = self.desks;
+            let mut d = self.desks;
+            // A desktop just clicked shows as current straight away (Windows takes a moment).
+            if let Some((t, at)) = self.desk_target {
+                if d.current == t || at.elapsed() > Duration::from_millis(2500) || t >= d.count {
+                    self.desk_target = None;
+                } else {
+                    d.current = t;
+                    ws.ctx().request_repaint_after(Duration::from_millis(100));
+                }
+            }
             for i in 0..d.count {
                 let (rc, resp) =
                     ws.allocate_exact_size(egui::vec2(ws_slot, 22.0), egui::Sense::click());
@@ -1396,7 +1422,8 @@ impl Cowbar {
                 let resp = resp
                     .on_hover_cursor(egui::CursorIcon::PointingHand);
                 if resp.clicked() && !current {
-                    let from = d.current;
+                    let from = self.desks.current;
+                    self.desk_target = Some((i, Instant::now()));
                     std::thread::spawn(move || workspaces::switch(from, i));
                     self.sampler.poke();
                 }
@@ -1426,10 +1453,14 @@ impl Cowbar {
                 egui::FontId::monospace(cfg.bar.font_size),
                 pal.green,
             );
-            if resp
+            let resp = resp
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .clicked()
-            {
+                .on_hover_text("desktops (right-click: new desktop)");
+            if resp.clicked() {
+                // The desktops pop-up, under (or above) the "+".
+                self.deskpop.toggle_at(to_px(rc.left()), popup_y, mon, d.count);
+            }
+            if resp.secondary_clicked() {
                 std::thread::spawn(workspaces::add);
                 self.sampler.poke();
             }
@@ -1772,6 +1803,7 @@ impl eframe::App for Cowbar {
             &real_pal,
         );
         anim::set(cfg.bar.minimize_animation);
+        centertitle::set(cfg.bar.center_titles);
         if let Some(id) = self.themes.show(&ctx, &real_pal, &cfg.theme)
             && let Err(e) = config::set_theme(&id)
         {
@@ -1818,6 +1850,32 @@ impl eframe::App for Cowbar {
         }
         self.media.set_bars(self.mons.len());
         self.tray_pop.show(&ctx, &pal);
+        let (count, current) = (self.desks.count, self.desk_target.map_or(self.desks.current, |(t, _)| t));
+        match self.deskpop.show(&ctx, &pal, count, current) {
+            Some(deskpop::Action::Switch(i)) => {
+                let from = self.desks.current;
+                self.desk_target = Some((i, Instant::now()));
+                std::thread::spawn(move || workspaces::switch(from, i));
+                self.sampler.poke();
+            }
+            Some(deskpop::Action::Close(i)) => {
+                // Windows closes the desktop in view: go there first.
+                let from = self.desks.current;
+                std::thread::spawn(move || {
+                    if i != from {
+                        workspaces::switch(from, i);
+                        std::thread::sleep(Duration::from_millis(300));
+                    }
+                    workspaces::close_current();
+                });
+                self.sampler.poke();
+            }
+            Some(deskpop::Action::Add) => {
+                std::thread::spawn(workspaces::add);
+                self.sampler.poke();
+            }
+            None => {}
+        }
         self.osd_frame(&ctx, &pal);
         let ns = self.net.get();
         self.net_pop.show(&ctx, &pal, &ns);
@@ -2020,6 +2078,7 @@ fn main() -> eframe::Result<()> {
     );
     appbar::restore_taskbar();
     winstyle::reset_title_bars();
+    centertitle::restore_all();
     anim::on_quit();
     match &result {
         Ok(()) => gfx::clean_exit(),

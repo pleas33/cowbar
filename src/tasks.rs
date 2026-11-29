@@ -21,7 +21,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     DestroyIcon, EnumWindows, GCLP_HICON, GW_OWNER, GWL_EXSTYLE, GetClassLongPtrW,
     GetForegroundWindow, GetIconInfo, GetWindow, GetWindowLongW, GetWindowTextW,
     GetWindowThreadProcessId, HICON, ICON_BIG, ICON_SMALL2, ICONINFO, IsIconic, IsWindowVisible,
-    SMTO_ABORTIFHUNG, SW_MINIMIZE, SW_RESTORE, SendMessageTimeoutW, SetForegroundWindow,
+    SMTO_ABORTIFHUNG, SW_MINIMIZE, SendMessageTimeoutW, SetForegroundWindow,
     ShowWindowAsync, WM_GETICON, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, PostMessageW, WM_CLOSE};
@@ -86,7 +86,7 @@ unsafe extern "system" fn collect(hwnd: HWND, lp: LPARAM) -> BOOL {
         }
         out.push(Task {
             hwnd: hwnd.0 as isize,
-            title: String::from_utf16_lossy(&buf[..n as usize]),
+            title: crate::centertitle::strip(&String::from_utf16_lossy(&buf[..n as usize])).to_string(),
             focused: false,
         });
     }
@@ -434,9 +434,17 @@ pub fn close(hwnd_raw: isize) {
 
 pub fn focus(hwnd_raw: isize) {
     unsafe {
-        let hwnd = HWND(hwnd_raw as *mut _);
+        restore_and_focus(HWND(hwnd_raw as *mut _));
+    }
+}
+
+/// Bring a window back and to the front. A minimized one is restored with SwitchToThisWindow,
+/// which also works on programs running as administrator (Task Manager): the usual restore
+/// request is blocked for those, and they stayed stuck minimized.
+unsafe fn restore_and_focus(hwnd: HWND) {
+    unsafe {
         if IsIconic(hwnd).as_bool() {
-            let _ = ShowWindowAsync(hwnd, SW_RESTORE);
+            windows::Win32::UI::WindowsAndMessaging::SwitchToThisWindow(hwnd, true);
         }
         let _ = SetForegroundWindow(hwnd);
     }
@@ -577,11 +585,18 @@ pub fn activate(task: &Task) {
         let hwnd = HWND(task.hwnd as *mut _);
         if task.focused {
             let _ = ShowWindowAsync(hwnd, SW_MINIMIZE);
+            // Programs running as administrator (Task Manager) ignore that request from cowbar;
+            // the direct call works. On its own thread, so a frozen app can't stall the bar.
+            let raw = task.hwnd;
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(150));
+                let hwnd = HWND(raw as *mut _);
+                if !IsIconic(hwnd).as_bool() {
+                    let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(hwnd, SW_MINIMIZE);
+                }
+            });
         } else {
-            if IsIconic(hwnd).as_bool() {
-                let _ = ShowWindowAsync(hwnd, SW_RESTORE);
-            }
-            let _ = SetForegroundWindow(hwnd);
+            restore_and_focus(hwnd);
         }
     }
 }

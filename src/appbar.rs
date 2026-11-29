@@ -772,42 +772,166 @@ mod tests {
     }
 }
 
-/// Put Windows' own taskbar (kept hidden) on the same edge as the bar, so windows minimize
-/// toward cowbar. Windows reads the edge only when Explorer starts, so Explorer restarts, once,
-/// when it actually changes.
-pub fn move_taskbar_to_match() {
+/// Where Windows' own (hidden) taskbar goes (`[bar] taskbar_side`): "follow" the bar's edge, so
+/// windows minimize toward cowbar, the "opposite" edge, or "leave" it where it is.
+/// Windows' settings changed (someone used the taskbar settings, say). Their changes stand, but
+/// cowbar stays in charge of the screen: the taskbar goes back to auto-hide (so it reserves no
+/// space) and stays hidden.
+pub fn reassert_taskbar() {
+    if !TAKEN.load(Ordering::SeqCst) {
+        return;
+    }
+    unsafe {
+        let owner = HWND(BAR_HWND.load(Ordering::SeqCst) as *mut _);
+        let state = SHAppBarMessage(ABM_GETSTATE, &mut data(owner)) as u32;
+        if state & ABS_AUTOHIDE == 0 {
+            set_state(state | ABS_AUTOHIDE);
+        }
+    }
+    keep_hidden();
+}
+
+pub fn move_taskbar(side: &str) {
+    // Only when the choice or the bar's edge changes (and once at startup): a change made in
+    // Windows' own Settings is left alone otherwise.
+    static LAST: std::sync::Mutex<Option<(String, bool)>> = std::sync::Mutex::new(None);
+    {
+        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+        let now = (side.to_string(), is_bottom());
+        if last.as_ref() == Some(&now) {
+            return;
+        }
+        *last = Some(now);
+    }
+    let want_bottom = match side {
+        "follow" => is_bottom(),
+        "opposite" => !is_bottom(),
+        _ => return,
+    };
+    // One move at a time (switching top/bottom quickly).
+    static BUSY: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = BUSY.lock().unwrap_or_else(|e| e.into_inner());
+    // Newer Windows 11 has its own taskbar-position setting, applied at once: no restart.
+    if set_taskbar_location(want_bottom) {
+        return;
+    }
+    move_taskbar_by_restart(want_bottom);
+}
+
+/// Windows 11's own taskbar position (`TaskbarLocation`: 1 top, 3 bottom). False on Windows
+/// versions that don't have it.
+fn set_taskbar_location(bottom: bool) -> bool {
+    use windows::Win32::System::Registry::{
+        HKEY_CURRENT_USER, REG_DWORD, RRF_RT_REG_DWORD, RegGetValueW, RegSetKeyValueW,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        HWND_BROADCAST, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_SETTINGCHANGE,
+    };
+    use windows::core::w;
+    let key = w!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced");
+    let mut cur = 0u32;
+    let mut len = 4u32;
+    unsafe {
+        if RegGetValueW(HKEY_CURRENT_USER, key, w!("TaskbarLocation"), RRF_RT_REG_DWORD, None, Some(&mut cur as *mut u32 as *mut _), Some(&mut len)).0 != 0 {
+            return false;
+        }
+        let want: u32 = if bottom { 3 } else { 1 };
+        if cur == want {
+            return true;
+        }
+        if RegSetKeyValueW(HKEY_CURRENT_USER, key, w!("TaskbarLocation"), REG_DWORD.0, Some(&want as *const u32 as *const _), 4).0 != 0 {
+            return false;
+        }
+        // The taskbar moves when told its settings changed.
+        let _ = SendMessageTimeoutW(
+            HWND_BROADCAST,
+            WM_SETTINGCHANGE,
+            WPARAM(0),
+            LPARAM(w!("TraySettings").as_ptr() as isize),
+            SMTO_ABORTIFHUNG,
+            3000,
+            None,
+        );
+    }
+    if std::env::var_os("COWBAR_DEBUG").is_some() {
+        eprintln!("cowbar: Windows' taskbar moved to the {}", if bottom { "bottom" } else { "top" });
+    }
+    true
+}
+
+/// Older Windows: the edge lives in StuckRects3, read only when Explorer starts, so Explorer
+/// restarts once.
+fn move_taskbar_by_restart(want_bottom: bool) {
     use windows::Win32::System::Registry::{
         HKEY_CURRENT_USER, REG_BINARY, RRF_RT_REG_BINARY, RegGetValueW, RegSetKeyValueW,
     };
     use windows::core::w;
-    let key = w!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\StuckRects3");
-    let mut buf = [0u8; 256];
-    let mut len = buf.len() as u32;
-    unsafe {
-        if RegGetValueW(HKEY_CURRENT_USER, key, w!("Settings"), RRF_RT_REG_BINARY, None, Some(buf.as_mut_ptr() as *mut _), Some(&mut len)).0 != 0
-            || len < 13
-        {
-            return;
-        }
-        // Byte 12: 1 = top, 3 = bottom.
-        let want = if is_bottom() { 3u8 } else { 1u8 };
-        if buf[12] == want {
-            return;
-        }
-        buf[12] = want;
-        if RegSetKeyValueW(HKEY_CURRENT_USER, key, w!("Settings"), REG_BINARY.0, Some(buf.as_ptr() as *const _), len).0 != 0 {
-            return;
-        }
-    }
-    if std::env::var_os("COWBAR_DEBUG").is_some() {
-        eprintln!("cowbar: moved Windows' taskbar to the {}; restarting Explorer", if is_bottom() { "bottom" } else { "top" });
-    }
     use std::os::windows::process::CommandExt;
     const NO_WINDOW: u32 = 0x0800_0000;
-    let _ = std::process::Command::new("taskkill.exe")
-        .args(["/f", "/im", "explorer.exe"])
-        .creation_flags(NO_WINDOW)
-        .status();
-    std::thread::sleep(std::time::Duration::from_millis(800));
+    let key = w!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\StuckRects3");
+    let read = || {
+        let mut buf = [0u8; 256];
+        let mut len = buf.len() as u32;
+        let ok = unsafe {
+            RegGetValueW(HKEY_CURRENT_USER, key, w!("Settings"), RRF_RT_REG_BINARY, None, Some(buf.as_mut_ptr() as *mut _), Some(&mut len)).0 == 0
+        };
+        (ok && len >= 13).then_some((buf, len))
+    };
+    // Byte 12: 1 = top, 3 = bottom.
+    let want = if want_bottom { 3u8 } else { 1u8 };
+    match read() {
+        Some((buf, _)) if buf[12] == want => return,
+        None => return,
+        _ => {}
+    }
+    if std::env::var_os("COWBAR_DEBUG").is_some() {
+        eprintln!("cowbar: moving Windows' taskbar to the {}; restarting Explorer", if want_bottom { "bottom" } else { "top" });
+    }
+    // Explorer first, and cleanly: it saves its taskbar position as it closes (which would
+    // overwrite ours), and Windows starts it again by itself after a forced kill. Asked to exit
+    // (what "Exit Explorer" does), it saves, closes and stays closed until it's started below.
+    let explorer_running = || {
+        std::process::Command::new("tasklist.exe")
+            .args(["/fi", "imagename eq explorer.exe", "/nh"])
+            .creation_flags(NO_WINDOW)
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).to_lowercase().contains("explorer.exe"))
+            .unwrap_or(false)
+    };
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{FindWindowExW, PostMessageW};
+        // Explorer's taskbar, not cowbar's own window of the same class (for tray icons).
+        let ours = crate::tray::our_window();
+        let mut after: Option<HWND> = None;
+        while let Ok(tray) = FindWindowExW(None, after, w!("Shell_TrayWnd"), None) {
+            if tray.0.is_null() {
+                break;
+            }
+            if tray.0 as isize != ours {
+                // WM_USER + 436: the taskbar's own "exit Explorer".
+                let _ = PostMessageW(Some(tray), 0x0400 + 436, WPARAM(0), LPARAM(0));
+                break;
+            }
+            after = Some(tray);
+        }
+    }
+    let t0 = std::time::Instant::now();
+    while explorer_running() && t0.elapsed() < std::time::Duration::from_secs(6) {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    if explorer_running() {
+        // It didn't exit in time: force it.
+        let _ = std::process::Command::new("taskkill.exe")
+            .args(["/f", "/im", "explorer.exe"])
+            .creation_flags(NO_WINDOW)
+            .status();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    }
+    if let Some((mut buf, len)) = read() {
+        buf[12] = want;
+        unsafe {
+            let _ = RegSetKeyValueW(HKEY_CURRENT_USER, key, w!("Settings"), REG_BINARY.0, Some(buf.as_ptr() as *const _), len);
+        }
+    }
     let _ = std::process::Command::new("explorer.exe").spawn();
 }

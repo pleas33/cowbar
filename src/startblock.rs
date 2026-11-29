@@ -105,6 +105,10 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
             hook_explorer();
             return LRESULT(0);
         }
+        if m == windows::Win32::UI::WindowsAndMessaging::WM_SETTINGCHANGE {
+            // Someone moved the taskbar in Windows' Settings: back where cowbar keeps it.
+            crate::appbar::reassert_taskbar();
+        }
         if m == WM_DESTROY {
             windows::Win32::UI::WindowsAndMessaging::PostQuitMessage(0);
         }

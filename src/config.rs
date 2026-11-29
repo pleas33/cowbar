@@ -26,8 +26,8 @@ hide_taskbar = true            # hide the Windows taskbar completely, so it can'
                                # mouse touches the screen edge (false = Windows auto-hide)
 all_monitors = true            # one bar on every monitor
 position = "top"               # top or bottom of the screen
-move_taskbar = false           # move Windows' hidden taskbar to the same edge, so minimize
-                               # animations head for the bar (restarts Explorer once on a change)
+taskbar_side = "leave"         # Windows' hidden taskbar: "follow" the bar (windows minimize toward it),
+                               # "opposite" edge, or "leave" it where it is
 hide_in_fullscreen = true      # the bar slips behind full-screen apps (games, F11 video)
 match_windows = true           # Windows follows the theme: title bars, accent color, dark/light
                                # mode (false puts your own Windows colors back)
@@ -35,6 +35,7 @@ match_title_bars = true        # ... other apps' title bars
 match_dark_mode = true         # ... dark / light mode (browsers follow it: false keeps their look)
 match_accent = true            # ... the accent color (browsers use it too)
 no_transparency = true         # ... turn off Windows' see-through "Mica" effect behind tabs and title bars
+center_titles = false          # (beta) other apps' title text centered, Windows 8 style
 minimize_animation = false     # Windows animates minimizing toward the hidden bottom taskbar
                                # (the wrong way); false = windows just vanish and come back
 
@@ -194,8 +195,10 @@ pub struct Bar {
     pub all_monitors: bool,
     /// "top" or "bottom".
     pub position: String,
-    /// Windows' own (hidden) taskbar moves to the same edge, for the minimize animation.
+    /// Older name for taskbar_side = "follow"; still read so old configs load.
     pub move_taskbar: bool,
+    /// Windows' own (hidden) taskbar: "follow" the bar, the "opposite" edge, or "leave".
+    pub taskbar_side: String,
     pub hide_in_fullscreen: bool,
     /// Windows follows the theme: other apps' title bars, the accent color and dark/light mode.
     pub match_windows: bool,
@@ -206,7 +209,7 @@ pub struct Bar {
     pub match_accent: bool,
     /// Turn off Windows' transparency effects (Mica) while cowbar runs.
     pub no_transparency: bool,
-    /// No longer used (Windows strips the padding it relied on); still read so old configs load.
+    /// (beta) Other apps' title text in the middle of the title bar, Windows 8 style.
     pub center_titles: bool,
     /// Windows' minimize / restore animation (it heads for the hidden bottom taskbar).
     pub minimize_animation: bool,
@@ -377,6 +380,7 @@ impl Default for Bar {
             all_monitors: true,
             position: "top".into(),
             move_taskbar: false,
+            taskbar_side: "leave".into(),
             hide_in_fullscreen: true,
             match_windows: true,
             match_title_bars: true,
@@ -858,5 +862,13 @@ pub struct Cpu {
 impl Default for Cpu {
     fn default() -> Self {
         Self { enabled: true, style: "full".into() }
+    }
+}
+
+impl Bar {
+    /// Where Windows' hidden taskbar goes: `taskbar_side`, or "follow" for configs that still
+    /// say `move_taskbar = true`.
+    pub fn taskbar_side(&self) -> &str {
+        if self.taskbar_side == "leave" && self.move_taskbar { "follow" } else { &self.taskbar_side }
     }
 }

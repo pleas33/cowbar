@@ -59,6 +59,7 @@ const DATE_FORMATS: &[(&str, &str)] = &[
 ];
 const TIME_FORMATS: &[(&str, &str)] = &[("%I:%M %p", "{now}  (12 hour)"), ("%H:%M", "{now}  (24 hour, military)")];
 const POSITIONS: &[(&str, &str)] = &[("top", "Top"), ("bottom", "Bottom")];
+const TASKBAR_SIDES: &[(&str, &str)] = &[("follow", "follow the bar"), ("opposite", "opposite edge"), ("leave", "leave it alone")];
 
 const CPU_STYLES: &[(&str, &str)] = &[
     ("full", "CPU 23%"),
@@ -105,7 +106,7 @@ const SECTIONS: &[Section] = &[
         links: &[],
         settings: &[
             s("bar", "position", "Bar position", "Which edge of the screen the bar sits on. Menus and pop-ups open toward the middle.", Kind::Choice(POSITIONS)),
-            s("bar", "move_taskbar", "  · move Windows' taskbar too", "Windows' own taskbar (kept hidden) moves to the same edge, so windows minimize toward the bar. Explorer restarts once when the edge changes.", Kind::Bool),
+            s("bar", "taskbar_side", "  · Windows' hidden taskbar", "Where Windows' own taskbar (kept hidden) sits. Follow the bar: windows minimize toward cowbar. Opposite: they shrink away to the other edge. Leave it: cowbar doesn't touch it.", Kind::Choice(TASKBAR_SIDES)),
             s("launcher", "block_start", "Win opens cowbar's menu", "Windows' Start menu never opens while cowbar runs (not even for a moment): the Win key and Ctrl+Esc open cowbar's menu. Every Win shortcut (Win+E, Win+Shift+S, ...) still works.", Kind::Bool),
             s("launcher", "show_account", "Show my account in the menu", "Your Windows account name at the bottom of cowbar's menu, like Windows' Start. Click it for your account settings.", Kind::Bool),
             s("bar", "no_transparency", "No see-through \"Mica\" effect", "Windows 11 lets a blurred, tinted wallpaper show through the tabs and title area of the window in front. On: that turns solid. Your own setting comes back when this is off or cowbar is uninstalled.", Kind::Bool),
@@ -116,6 +117,7 @@ const SECTIONS: &[Section] = &[
             s("tasks", "front_in_color", "App in front keeps its colors", "With themed icons on, the program you're using shows its normal full-color icon.", Kind::Bool),
             s("tasks", "attention", "Highlight apps that want attention", "When a program flashes for attention, its icon gets a highlight square until you open it.", Kind::Bool),
             s("volume", "keys_media_only", "Volume keys change the music only", "The volume keys change only the app that's playing music, so your game keeps its volume.", Kind::Bool),
+            s("bar", "center_titles", "Centered window titles (beta)", "Other apps' title text sits in the middle of the title bar, like Windows 8. Windows 11 won't move it by itself, so a tiny dot starts the title, by the app icon. Apps that draw their own title bar (browsers, Explorer, Notepad) are left as they are. Off or quitting cowbar puts titles back.", Kind::Bool),
         ],
     },
     Section {
@@ -130,6 +132,7 @@ const SECTIONS: &[Section] = &[
             s("bar", "match_dark_mode", "  · dark / light mode", "Windows (and the apps that follow it) switch to dark or light with the theme. Browsers follow this too: turn it off to keep your browser's own look.", Kind::Bool),
             s("bar", "no_transparency", "  · no see-through \"Mica\" effect", "Windows 11 lets a blurred, tinted wallpaper show through the tabs and title area of the window in front. On: that turns solid. Your own setting comes back when this is off or cowbar is uninstalled.", Kind::Bool),
             s("bar", "match_accent", "  · accent color", "Windows' accent color (selections, switches, highlights) becomes the theme's. Some browsers use it too: turn it off to keep your browser's own colors.", Kind::Bool),
+            s("bar", "center_titles", "Centered window titles (beta)", "Other apps' title text sits in the middle of the title bar, like Windows 8. Windows 11 won't move it by itself, so a tiny dot starts the title, by the app icon. Apps that draw their own title bar (browsers, Explorer, Notepad) are left as they are. Off or quitting cowbar puts titles back.", Kind::Bool),
             s("bar", "minimize_animation", "Instant minimize & restore", "On: windows vanish and come back instantly. Off: Windows' own animation, which shrinks windows toward the hidden taskbar at the bottom (the wrong way with cowbar at the top). Your own Windows setting returns when cowbar quits.", Kind::BoolNot),
         ],
     },
@@ -140,7 +143,7 @@ const SECTIONS: &[Section] = &[
         settings: &[
             s("bar", "all_monitors", "A bar on every monitor", "Off = only on the main monitor.", Kind::Bool),
             s("bar", "position", "Bar position", "Which edge of the screen the bar sits on. Menus and pop-ups open toward the middle.", Kind::Choice(POSITIONS)),
-            s("bar", "move_taskbar", "  · move Windows' taskbar too", "Windows' own taskbar (kept hidden) moves to the same edge, so windows minimize toward the bar. Explorer restarts once when the edge changes.", Kind::Bool),
+            s("bar", "taskbar_side", "  · Windows' hidden taskbar", "Where Windows' own taskbar (kept hidden) sits. Follow the bar: windows minimize toward cowbar. Opposite: they shrink away to the other edge. Leave it: cowbar doesn't touch it.", Kind::Choice(TASKBAR_SIDES)),
             s("bar", "hide_taskbar", "Hide the Windows taskbar", "Keeps the Windows taskbar hidden completely, so it can't pop up when the mouse touches the screen edge. Off = it uses Windows' own auto-hide.", Kind::Bool),
             s("bar", "hide_in_fullscreen", "Hide behind full-screen apps", "Games and full-screen video cover the bar. Tap Win in a game to bring it up for a moment.", Kind::Bool),
             s("tasks", "enabled", "Open programs", "Icons of your open programs on the left of the bar.", Kind::Bool),
