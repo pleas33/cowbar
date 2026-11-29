@@ -15,3 +15,5 @@ yellow   = "#f9e2af"   # RAM
 green    = "#a6e3a1"   # CPU
 teal     = "#94e2d5"   # volume
 lavender = "#b4befe"   # extra
+attention = "#f9e2af"   # apps wanting attention
+icons    = "#ccc8f5"   # app icons (themed icons)

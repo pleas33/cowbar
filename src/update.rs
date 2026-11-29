@@ -210,3 +210,41 @@ mod tests {
         assert!(!newer("2.0", "2.0.0"));
     }
 }
+
+/// What a "check for updates now" found.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Checked {
+    Checking,
+    UpToDate,
+    Newer,
+    Failed,
+}
+
+static CHECKED: std::sync::Mutex<Option<Checked>> = std::sync::Mutex::new(None);
+
+impl Updater {
+    /// Look for a new version right now (the settings window's button). A newer one also brings
+    /// up the update pill, like the regular check.
+    pub fn check_now(&self, ctx: &eframe::egui::Context) {
+        *CHECKED.lock().unwrap_or_else(|e| e.into_inner()) = Some(Checked::Checking);
+        let (sh, ctx) = (self.shared.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let result = match fetch_latest() {
+                Some(r) if newer(&r.version, env!("CARGO_PKG_VERSION")) => {
+                    if let Ok(mut s) = sh.lock() {
+                        s.available = Some(r);
+                    }
+                    Checked::Newer
+                }
+                Some(_) => Checked::UpToDate,
+                None => Checked::Failed,
+            };
+            *CHECKED.lock().unwrap_or_else(|e| e.into_inner()) = Some(result);
+            ctx.request_repaint();
+        });
+    }
+
+    pub fn checked(&self) -> Option<Checked> {
+        *CHECKED.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}

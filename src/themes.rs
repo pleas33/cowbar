@@ -721,12 +721,13 @@ impl Themes {
                 .margin(egui::Margin::symmetric(6, 4)),
         );
 
-        // The 12 color slots, two columns.
+        // The color slots, two columns.
+        let per_col = theme::FIELDS.len().div_ceil(2);
         let grid_top = y0 + 34.0;
         let cell_h = 28.0;
         let col_w = (body.width() - 10.0) / 2.0;
         for (n, (field, what)) in theme::FIELDS.iter().enumerate() {
-            let (c, r) = (n / 6, n % 6);
+            let (c, r) = (n / per_col, n % per_col);
             let cell = egui::Rect::from_min_size(
                 egui::pos2(body.left() + c as f32 * (col_w + 10.0), grid_top + r as f32 * cell_h),
                 egui::vec2(col_w, cell_h - 4.0),
@@ -778,7 +779,7 @@ impl Themes {
         }
 
         // Inline color picker for the selected slot.
-        let picker_top = grid_top + 6.0 * cell_h + 8.0;
+        let picker_top = grid_top + per_col as f32 * cell_h + 8.0;
         let (field, what) = theme::FIELDS[e.sel];
         ui.painter().text(
             egui::pos2(body.left() + 2.0, picker_top + 6.0),

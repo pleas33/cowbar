@@ -24,7 +24,12 @@ modules.
 - **Your phone's calendar**: put a Google or iCloud calendar link in `[calendar] links` and its
   events show in the calendar (Google: calendar settings → *Secret address in iCal format*;
   iPhone: Calendar → (i) → *Public Calendar* → *Share Link*)
-- **Seconds on the clock**: click the time to show or hide them (`[clock] seconds`)
+- **Settings window**: right-click the bar → *Settings...* for every option with an explanation,
+  search, resets, **profiles** (save and switch whole setups, export / import them) and an update check
+- **Clock styles**: click the time to cycle 12 h, 12 h + seconds, 24 h, 24 h + seconds
+- **CPU styles**: click the CPU pill to cycle percent, speed and a mini graph
+- **Attention highlight**: apps that flash for attention (a new message) are highlighted until opened
+- **Theme the app icons (beta)** or **letters instead of icons**; pinned apps show their name on hover
 - **No Windows Start menu**: a Win tap opens cowbar's menu instead, and every Win shortcut
   (Win+E, Win+Shift+S, ...) still works. Nothing else to install
 - **Now playing** (Spotify, browsers, anything with Windows media controls) with prev / play / next,

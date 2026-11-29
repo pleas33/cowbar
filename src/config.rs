@@ -28,6 +28,8 @@ all_monitors = true            # one bar on every monitor
 hide_in_fullscreen = true      # the bar slips behind full-screen apps (games, F11 video)
 match_windows = true           # Windows follows the theme: title bars, accent color, dark/light
                                # mode (false puts your own Windows colors back)
+minimize_animation = false     # Windows animates minimizing toward the hidden bottom taskbar
+                               # (the wrong way); false = windows just vanish and come back
 
 [launcher]
 label = "cowbar"               # text on the menu button (right-click it to edit this file)
@@ -45,19 +47,25 @@ enabled = true
 icon_size = 18
 keys = true                    # Win+1..9 = focus the Nth icon on the bar
                                # (replaces Windows' "open taskbar app N" shortcuts; false keeps them)
+attention = true               # highlight a program that wants attention (a new message, ...)
+theme_icons = false            # beta: draw program icons in one color from the theme
+letters = false                # show each program's first letter instead of its icon
+hover_names = true             # a small name tag under a pinned app on hover
 
 [clock]
 enabled = true
 date_format = "%a %d %b"       # chrono/strftime codes; "" hides the date
 time_format = "%I:%M %p"       # use "%H:%M" for 24 hour
-seconds = false                # show seconds (or click the time on the bar)
+seconds = false                # show seconds
+click_to_change = true         # clicking the time cycles 12 h, 12 h + seconds, 24 h, 24 h + seconds
 
 [media]                        # now playing + controls
 enabled = true
 max_chars = 30
 
-[cpu]
+[cpu]                          # how busy the processor is
 enabled = true
+style = "full"                 # full: CPU 23%, bare: 23%, speed: CPU 23% 4.2G, graph: a small graph (click the pill to cycle)
 
 [ram]
 enabled = true
@@ -110,6 +118,8 @@ links = []
 # green = "#a6e3a1"       # CPU
 # teal = "#94e2d5"        # volume
 # lavender = "#b4befe"
+# attention = "#f9e2af"   # apps that want attention (a new message, ...)
+# icons = "#cdd6f4"       # app icons, when "theme the icons" is on
 "##;
 
 #[derive(Deserialize, Clone)]
@@ -122,7 +132,7 @@ pub struct Config {
     pub workspaces: Workspaces,
     pub clock: Clock,
     pub media: Media,
-    pub cpu: Toggle,
+    pub cpu: Cpu,
     pub ram: Ram,
     pub volume: VolumeCfg,
     pub network: Toggle,
@@ -169,6 +179,8 @@ pub struct Bar {
     pub hide_in_fullscreen: bool,
     /// Windows follows the theme: other apps' title bars, the accent color and dark/light mode.
     pub match_windows: bool,
+    /// Windows' minimize / restore animation (it heads for the hidden bottom taskbar).
+    pub minimize_animation: bool,
 }
 
 #[derive(Deserialize, Clone)]
@@ -185,6 +197,14 @@ pub struct Tasks {
     pub enabled: bool,
     pub icon_size: f32,
     pub keys: bool,
+    /// Highlight programs that flash for attention (a new message, ...).
+    pub attention: bool,
+    /// Beta: draw program icons in one color from the theme.
+    pub theme_icons: bool,
+    /// Show each program's first letter instead of its icon.
+    pub letters: bool,
+    /// A small name tag under an icon on hover.
+    pub hover_names: bool,
 }
 
 #[derive(Deserialize, Clone)]
@@ -195,6 +215,8 @@ pub struct Clock {
     pub time_format: String,
     /// Show seconds (click the time on the bar to switch).
     pub seconds: bool,
+    /// Clicking the time on the bar cycles 12 h, seconds, 24 h.
+    pub click_to_change: bool,
 }
 
 #[derive(Deserialize, Clone)]
@@ -239,6 +261,8 @@ impl Default for Ram {
 
 /// The RAM pill's looks, in the order a click cycles through them.
 pub const RAM_STYLES: [&str; 4] = ["full", "plain", "percent", "bare"];
+/// How the CPU pill reads (click the pill to cycle): CPU 23% | 23% | CPU 23% 4.2G | a small graph.
+pub const CPU_STYLES: [&str; 4] = ["full", "bare", "speed", "graph"];
 
 #[derive(Deserialize, Clone)]
 #[serde(default, deny_unknown_fields)]
@@ -273,6 +297,8 @@ pub struct Colors {
     pub green: Option<String>,
     pub teal: Option<String>,
     pub lavender: Option<String>,
+    pub attention: Option<String>,
+    pub icons: Option<String>,
 }
 
 impl Default for Config {
@@ -285,7 +311,7 @@ impl Default for Config {
             workspaces: Workspaces::default(),
             clock: Clock::default(),
             media: Media::default(),
-            cpu: Toggle { enabled: true },
+            cpu: Cpu::default(),
             ram: Ram::default(),
             volume: VolumeCfg::default(),
             network: Toggle { enabled: true },
@@ -310,6 +336,7 @@ impl Default for Bar {
             all_monitors: true,
             hide_in_fullscreen: true,
             match_windows: true,
+            minimize_animation: false,
         }
     }
 }
@@ -328,6 +355,10 @@ impl Default for Tasks {
             enabled: true,
             icon_size: 18.0,
             keys: true,
+            attention: true,
+            theme_icons: false,
+            letters: false,
+            hover_names: true,
         }
     }
 }
@@ -338,6 +369,7 @@ impl Default for Clock {
             date_format: "%a %d %b".into(),
             time_format: "%I:%M %p".into(),
             seconds: false,
+            click_to_change: true,
         }
     }
 }
@@ -553,7 +585,7 @@ fn resolve(cfg: &Config) -> Result<Palette, String> {
         )*};
     }
     ov!(
-        base, surface0, surface1, text, subtext, accent, pink, red, yellow, green, teal, lavender
+        base, surface0, surface1, text, subtext, accent, pink, red, yellow, green, teal, lavender, attention, icons
     );
     if std::env::var_os("COWBAR_DEBUG").is_some() {
         let list: Vec<String> = theme::FIELDS
@@ -631,4 +663,146 @@ pub fn set_list(table: &str, key: &str, items: &[String]) -> Result<(), String> 
         .map(|s| format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"")))
         .collect();
     set_key(table, key, &format!("[{}]", quoted.join(", ")))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Profiles: whole configs saved under a name, to switch between (settings window > Profiles).
+// ---------------------------------------------------------------------------------------------
+
+/// Where saved profiles live: %APPDATA%\cowbar\profiles\<name>.toml.
+pub fn profiles_dir() -> PathBuf {
+    path().with_file_name("profiles")
+}
+
+/// The backup made before switching, importing or resetting.
+pub const BACKUP: &str = "before last change";
+
+fn profile_file(name: &str) -> PathBuf {
+    let safe: String = name
+        .trim()
+        .chars()
+        .map(|c| if r#"\/:*?"<>|"#.contains(c) { '_' } else { c })
+        .collect();
+    profiles_dir().join(format!("{safe}.toml"))
+}
+
+/// Saved profile names, the backup last.
+pub fn profiles() -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(profiles_dir())
+        .map(|d| {
+            d.flatten()
+                .filter_map(|e| {
+                    let p = e.path();
+                    if p.extension().is_some_and(|x| x == "toml") {
+                        p.file_stem().map(|s| s.to_string_lossy().into_owned())
+                    } else {
+                        None
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    v.sort_by_key(|n| (n == BACKUP, n.to_lowercase()));
+    v
+}
+
+/// Save the current config as a profile.
+pub fn save_profile(name: &str) -> Result<(), String> {
+    if name.trim().is_empty() {
+        return Err("give it a name first".into());
+    }
+    std::fs::create_dir_all(profiles_dir()).map_err(|e| e.to_string())?;
+    std::fs::copy(path(), profile_file(name)).map(|_| ()).map_err(|e| format!("can't save: {e}"))
+}
+
+fn backup_current() -> Result<(), String> {
+    std::fs::create_dir_all(profiles_dir()).map_err(|e| e.to_string())?;
+    std::fs::copy(path(), profile_file(BACKUP)).map(|_| ()).map_err(|e| format!("can't back up: {e}"))
+}
+
+/// Replace the config with `text` (a whole config.toml), backing the current one up first.
+/// Refused if it isn't a valid cowbar config.
+pub fn use_config_text(text: &str) -> Result<(), String> {
+    let cfg: Config = toml::from_str(text).map_err(short_toml_error)?;
+    validate(&cfg)?;
+    backup_current()?;
+    std::fs::write(path(), text).map_err(|e| format!("can't write config: {e}"))
+}
+
+/// Switch to a saved profile.
+pub fn load_profile(name: &str) -> Result<(), String> {
+    let text = std::fs::read_to_string(profile_file(name)).map_err(|e| format!("can't read it: {e}"))?;
+    // Switching to the backup makes the current config the new backup: swap, don't lose it.
+    use_config_text(&text)
+}
+
+pub fn delete_profile(name: &str) {
+    let _ = std::fs::remove_file(profile_file(name));
+}
+
+/// Everything back to the defaults, keeping the theme and linked calendars (backed up first).
+pub fn reset_all() -> Result<(), String> {
+    let cur = std::fs::read_to_string(path()).unwrap_or_default();
+    let keep: Option<toml::Table> = cur.parse().ok();
+    backup_current()?;
+    std::fs::write(path(), DEFAULT_TOML).map_err(|e| e.to_string())?;
+    if let Some(k) = keep {
+        if let Some(t) = k.get("theme").and_then(|v| v.as_str()) {
+            let _ = set_theme(t);
+        }
+        if let Some(links) = k.get("calendar").and_then(|c| c.get("links")).and_then(|l| l.as_array()) {
+            let l: Vec<String> = links.iter().filter_map(|v| v.as_str().map(str::to_string)).collect();
+            let _ = set_list("calendar", "links", &l);
+        }
+    }
+    Ok(())
+}
+
+/// One setting back to its default.
+pub fn reset_key(table: &str, key: &str) -> Result<(), String> {
+    let d: toml::Table = DEFAULT_TOML.parse().map_err(|e: toml::de::Error| e.to_string())?;
+    let v = d.get(table).and_then(|t| t.get(key)).ok_or("no default")?;
+    set_key(table, key, &v.to_string())
+}
+
+/// The clock style after a click on the time: 12 h -> 12 h + seconds -> 24 h -> 24 h + seconds.
+pub fn next_clock_style(time_format: &str, seconds: bool) -> (String, bool) {
+    let is24 = ["%H", "%R", "%T", "%k"].iter().any(|c| time_format.contains(c));
+    match (is24, seconds) {
+        (false, false) => (time_format.to_string(), true),
+        (false, true) => ("%H:%M".into(), false),
+        (true, false) => (time_format.to_string(), true),
+        (true, true) => ("%I:%M %p".into(), false),
+    }
+}
+
+#[cfg(test)]
+mod clock_style_tests {
+    #[test]
+    fn clicking_the_time_goes_round_all_four_styles() {
+        let mut s = ("%I:%M %p".to_string(), false);
+        let mut seen = vec![s.clone()];
+        for _ in 0..4 {
+            s = super::next_clock_style(&s.0, s.1);
+            seen.push(s.clone());
+        }
+        assert_eq!(seen[1], ("%I:%M %p".into(), true));
+        assert_eq!(seen[2], ("%H:%M".into(), false));
+        assert_eq!(seen[3], ("%H:%M".into(), true));
+        assert_eq!(seen[4], seen[0]);
+    }
+}
+
+#[derive(Deserialize, Clone)]
+#[serde(default, deny_unknown_fields)]
+pub struct Cpu {
+    pub enabled: bool,
+    /// `full`, `bare`, `speed` or `graph` (see `CPU_STYLES`).
+    pub style: String,
+}
+
+impl Default for Cpu {
+    fn default() -> Self {
+        Self { enabled: true, style: "full".into() }
+    }
 }

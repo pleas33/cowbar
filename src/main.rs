@@ -1,7 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod anim;
 mod appbar;
 mod appvol;
+mod attention;
 mod audio;
 mod calendar;
 mod config;
@@ -11,6 +13,7 @@ mod health;
 mod hotkey;
 mod media;
 mod menu;
+mod nametag;
 mod net;
 mod osd;
 mod picker;
@@ -19,6 +22,7 @@ mod popup;
 mod reminders;
 mod sampler;
 mod scripts;
+mod settings;
 mod startup;
 mod tasks;
 mod theme;
@@ -57,15 +61,25 @@ struct Cowbar {
     cfg_error: Option<String>,
     applied_font: Option<(String, f32)>,
     tasks: Vec<tasks::Task>,
-    icons: HashMap<isize, (Option<egui::TextureHandle>, Instant)>,
+    /// Each program's icon in color and as a one-color copy (for "theme the icons").
+    icons: HashMap<isize, (Option<(egui::TextureHandle, egui::TextureHandle)>, Instant)>,
     /// Pinned apps (Windows' own taskbar pins), re-read every few seconds, with their icons.
     pins: Vec<pins::Pin>,
-    pin_icons: HashMap<PathBuf, Option<egui::TextureHandle>>,
+    pin_icons: HashMap<PathBuf, Option<(egui::TextureHandle, egui::TextureHandle)>>,
+    /// Each program's letter for "letters instead of icons".
+    letters: HashMap<isize, char>,
+    nametag: nametag::NameTag,
+    /// The pinned app under the mouse this frame: (name, icon center x in pixels, bar index).
+    pin_hover: Option<(String, i32, usize)>,
     pins_at: Instant,
     /// Slow system queries run on their own thread; the UI only reads its latest snapshot.
     sampler: sampler::Sampler,
     snap_gen: u64,
     cpu: f32,
+    cpu_mhz: u64,
+    /// Recent CPU readings (one every couple of seconds), for the graph style.
+    cpu_hist: std::collections::VecDeque<f32>,
+    cpu_hist_at: Instant,
     used_gb: f64,
     total_gb: f64,
     vol_val: Option<(u32, bool)>,
@@ -92,7 +106,9 @@ struct Cowbar {
     calendar: calendar::CalendarPopup,
     alert: calendar::AlertPopup,
     /// Seconds switched on the bar, until config.toml (written at the same time) says so too.
-    clock_seconds: Option<bool>,
+    /// Clock style switched on the bar (time format, seconds), until config.toml says so too.
+    clock_style: Option<(String, bool)>,
+    settings: settings::SettingsWindow,
     osd: osd::Osd,
     updater: update::Updater,
     osd_seen: u64,
@@ -260,10 +276,16 @@ impl Cowbar {
             icons: HashMap::new(),
             pins: pins::list(),
             pin_icons: HashMap::new(),
+            letters: HashMap::new(),
+            nametag: nametag::NameTag::default(),
+            pin_hover: None,
             pins_at: Instant::now() - Duration::from_secs(10),
             sampler: sampler::Sampler::start(cc.egui_ctx.clone()),
             snap_gen: 0,
             cpu: 0.0,
+            cpu_mhz: 0,
+            cpu_hist: std::collections::VecDeque::new(),
+            cpu_hist_at: Instant::now(),
             used_gb: 0.0,
             total_gb: 0.0,
             vol_val: None,
@@ -278,6 +300,7 @@ impl Cowbar {
             volpop: volpop::VolumePopup::default(),
             tray_pop: {
                 tray::start(cc.egui_ctx.clone());
+                attention::start(cc.egui_ctx.clone());
                 tray::TrayPopup::default()
             },
             net: net::Net::start(cc.egui_ctx.clone()),
@@ -285,7 +308,8 @@ impl Cowbar {
             reminders: reminders::Reminders::start(),
             calendar: calendar::CalendarPopup::default(),
             alert: calendar::AlertPopup::default(),
-            clock_seconds: None,
+            clock_style: None,
+            settings: settings::SettingsWindow::default(),
             osd: osd::Osd::default(),
             updater,
             osd_seen: 0,
@@ -466,6 +490,14 @@ impl Cowbar {
             self.vol_val = snap.vol;
         }
         self.cpu = snap.cpu;
+        self.cpu_mhz = snap.cpu_mhz;
+        if self.cpu_hist_at.elapsed() >= Duration::from_millis(1900) {
+            self.cpu_hist_at = Instant::now();
+            self.cpu_hist.push_back(snap.cpu);
+            while self.cpu_hist.len() > 8 {
+                self.cpu_hist.pop_front();
+            }
+        }
         self.used_gb = snap.used_gb;
         self.total_gb = snap.total_gb;
         // Our own click just toggled show-desktop; for a moment Windows still reports the old
@@ -475,11 +507,10 @@ impl Cowbar {
         }
         self.icons
             .retain(|h, _| self.tasks.iter().any(|t| t.hwnd == *h));
+        self.letters
+            .retain(|h, _| self.tasks.iter().any(|t| t.hwnd == *h));
         for (h, img) in snap.new_icons {
-            let tex = img.map(|img| {
-                let ci = egui::ColorImage::from_rgba_unmultiplied([img.w, img.h], &img.rgba);
-                ctx.load_texture(format!("icon-{h}"), ci, egui::TextureOptions::LINEAR)
-            });
+            let tex = img.map(|img| icon_textures(ctx, &format!("icon-{h}"), &img));
             self.icons.insert(h, (tex, Instant::now()));
         }
     }
@@ -505,14 +536,8 @@ impl Cowbar {
             if self.pin_icons.contains_key(&pin.lnk) {
                 continue;
             }
-            let tex = pins::icon(pin).map(|img| {
-                let ci = egui::ColorImage::from_rgba_unmultiplied([img.w, img.h], &img.rgba);
-                ctx.load_texture(
-                    format!("pin-{}", pin.lnk.display()),
-                    ci,
-                    egui::TextureOptions::LINEAR,
-                )
-            });
+            let tex = pins::icon(pin)
+                .map(|img| icon_textures(ctx, &format!("pin-{}", pin.lnk.display()), &img));
             self.pin_icons.insert(pin.lnk.clone(), tex);
         }
     }
@@ -628,7 +653,7 @@ impl Cowbar {
                 mon,
                 vec![
                     ("Task Manager", popup::Action::TaskManager),
-                    ("Edit config", popup::Action::EditConfig),
+                    ("Settings...", popup::Action::Settings),
                     ("Quit cowbar", popup::Action::Quit),
                 ],
             );
@@ -636,11 +661,12 @@ impl Cowbar {
 
         // Left: launcher button + open programs (icons only).
         let clock_now = chrono::Local::now();
-        let seconds = self.clock_seconds.unwrap_or(cfg.clock.seconds);
-        if self.clock_seconds == Some(cfg.clock.seconds) {
-            self.clock_seconds = None;
+        let from_cfg = (cfg.clock.time_format.clone(), cfg.clock.seconds);
+        if self.clock_style.as_ref() == Some(&from_cfg) {
+            self.clock_style = None;
         }
-        let clock = ClockLayout::measure(ui, cfg, &clock_now, seconds);
+        let (time_fmt, seconds) = self.clock_style.clone().unwrap_or(from_cfg);
+        let clock = ClockLayout::measure(ui, cfg, &clock_now, &time_fmt, seconds);
         let clock_half = if cfg.clock.enabled { clock.pill_w / 2.0 } else { 130.0 };
         let center_left = rect.center().x - clock_half - 12.0;
         let (ws_slot, ws_gap) = (26.0_f32, 4.0_f32);
@@ -675,7 +701,7 @@ impl Cowbar {
                     mon,
                     vec![
                         ("Task Manager", popup::Action::TaskManager),
-                        ("Edit config", popup::Action::EditConfig),
+                        ("Settings...", popup::Action::Settings),
                         ("cowbar properties", popup::Action::Focus(-1)),
                         ("Quit cowbar", popup::Action::Quit),
                     ],
@@ -703,18 +729,31 @@ impl Cowbar {
                 let p = left.painter();
                 if resp.hovered() {
                     p.rect_filled(rect, radius, pal.surface0.gamma_multiply(0.6));
+                    if !self.ctx_menu.open {
+                        self.pin_hover = Some((pin.name.clone(), to_px(rect.center().x), idx));
+                    }
                 }
                 let icon_rect = egui::Rect::from_center_size(
                     rect.center() - egui::vec2(0.0, 1.0),
                     egui::vec2(icon_size, icon_size),
                 );
-                match self.pin_icons.get(&pin.lnk) {
-                    Some(Some(tex)) => {
+                let icon = if cfg.tasks.letters { None } else { self.pin_icons.get(&pin.lnk) };
+                match icon {
+                    _ if cfg.tasks.letters => {
+                        let letter = pin.name.chars().find(|c| c.is_alphanumeric()).unwrap_or('?');
+                        letter_tile(p, icon_rect, &letter.to_uppercase().to_string(), pal.icons);
+                    }
+                    Some(Some((color, mono))) => {
+                        let (tex, tint) = if cfg.tasks.theme_icons {
+                            (mono, pal.icons)
+                        } else {
+                            (color, Color32::WHITE)
+                        };
                         p.image(
                             tex.id(),
                             icon_rect,
                             egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                            Color32::WHITE,
+                            tint,
                         );
                     }
                     _ => {
@@ -791,7 +830,15 @@ impl Cowbar {
                     self.ctx_menu.open_at(to_px(rect.left()), popup_y, mon, items);
                 }
                 let p = left.painter();
+                // Wants attention (a message in Discord, ...): a highlight until it's opened.
                 if t.focused {
+                    attention::seen(t.hwnd);
+                }
+                let wants = cfg.tasks.attention && !t.focused && attention::wants(t.hwnd);
+                if wants {
+                    // A soft glow behind the icon (the bar under it is drawn below).
+                    p.rect_filled(rect.shrink(1.0), radius, pal.attention.gamma_multiply(0.16));
+                } else if t.focused {
                     p.rect_filled(rect, radius, pal.surface0);
                 } else if resp.hovered() {
                     p.rect_filled(rect, radius, pal.surface0.gamma_multiply(0.6));
@@ -800,12 +847,27 @@ impl Cowbar {
                     rect.center() - egui::vec2(0.0, 1.0),
                     egui::vec2(icon_size, icon_size),
                 );
-                match self.icons.get(&t.hwnd) {
-                    Some((Some(tex), _)) => {
-                        let tint = if t.focused || resp.hovered() {
-                            Color32::WHITE
+                let icon = if cfg.tasks.letters { None } else { self.icons.get(&t.hwnd) };
+                match icon {
+                    _ if cfg.tasks.letters => {
+                        // Letters instead of icons: the program's first letter on a small tile.
+                        let letter = self
+                            .letters
+                            .entry(t.hwnd)
+                            .or_insert_with(|| app_letter(t.hwnd, &t.title))
+                            .to_string();
+                        let col = if wants { pal.attention } else if t.focused { pal.accent } else { pal.icons };
+                        letter_tile(p, icon_rect, &letter, col);
+                    }
+                    Some((Some((color, mono)), _)) => {
+                        // "Theme the icons": the one-color copy in the theme's text color, the
+                        // app in front in the accent color.
+                        let (tex, tint) = if cfg.tasks.theme_icons {
+                            (mono, if wants { pal.attention } else if t.focused { pal.accent } else { pal.icons })
+                        } else if t.focused || resp.hovered() {
+                            (color, Color32::WHITE)
                         } else {
-                            Color32::from_gray(215)
+                            (color, Color32::from_gray(215))
                         };
                         p.image(
                             tex.id(),
@@ -831,12 +893,14 @@ impl Cowbar {
                         );
                     }
                 }
-                if t.focused {
+                if t.focused || wants {
+                    // The bar under the app in front, or (in the attention color) under one that
+                    // wants attention.
                     let u = egui::Rect::from_min_max(
                         egui::pos2(rect.left() + 7.0, rect.bottom() - 3.0),
                         egui::pos2(rect.right() - 7.0, rect.bottom() - 1.0),
                     );
-                    p.rect_filled(u, 1.0, pal.accent);
+                    p.rect_filled(u, 1.0, if wants { pal.attention } else { pal.accent });
                 }
                 if resp.clicked() {
                     clicked = Some(t.clone());
@@ -1054,9 +1118,31 @@ impl Cowbar {
         }
         if cfg.cpu.enabled {
             let cpu = self.cpu;
-            pill(&mut right, pal.surface0, radius, |ui| {
-                ui.label(RichText::new(format!("CPU {cpu:>3.0}%")).color(pal.green));
-            });
+            // Fixed widths (monospace) so the pill doesn't change size as the numbers do.
+            let txt = match cfg.cpu.style.as_str() {
+                "bare" => format!("{cpu:>3.0}%"),
+                "speed" if self.cpu_mhz > 0 => {
+                    format!("CPU {cpu:>3.0}% {:.1}G", self.cpu_mhz as f64 / 1000.0)
+                }
+                "graph" => format!("CPU {} {cpu:>3.0}%", spark(&self.cpu_hist, 8)),
+                _ => format!("CPU {cpu:>3.0}%"),
+            };
+            let r = pill(&mut right, pal.surface0, radius, |ui| {
+                ui.label(RichText::new(txt).color(pal.green));
+            })
+            .response
+            .interact(egui::Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+            if r.clicked() {
+                // Next look, like the memory pill; saved so it sticks.
+                let styles = config::CPU_STYLES;
+                let cur = styles.iter().position(|s| *s == cfg.cpu.style).unwrap_or(0);
+                let next = styles[(cur + 1) % styles.len()];
+                self.loaded.cfg.cpu.style = next.to_string();
+                if let Err(e) = config::set_key("cpu", "style", &format!("\"{next}\"")) {
+                    self.cfg_error = Some(e);
+                }
+            }
         }
         if cfg.volume.enabled
             && let Some((pct, muted)) = self.vol_val {
@@ -1370,11 +1456,13 @@ impl Cowbar {
                 let on_time = cr
                     .interact_pointer_pos()
                     .is_some_and(|p| p.x >= time_rect.left() - 4.0);
-                if on_time {
-                    let on = !seconds;
-                    self.clock_seconds = Some(on);
-                    let _ = config::set_key("clock", "seconds", if on { "true" } else { "false" });
-                } else {
+                if on_time && cfg.clock.click_to_change {
+                    // 12 h -> 12 h with seconds -> 24 h -> 24 h with seconds -> 12 h.
+                    let (fmt, secs) = config::next_clock_style(&time_fmt, seconds);
+                    self.clock_style = Some((fmt.clone(), secs));
+                    let _ = config::set_key("clock", "time_format", &format!("{fmt:?}"));
+                    let _ = config::set_key("clock", "seconds", if secs { "true" } else { "false" });
+                } else if !on_time {
                     self.calendar.toggle_at(to_px(cr.rect.center().x), popup_y, mon);
                 }
             }
@@ -1442,10 +1530,10 @@ impl ClockLayout {
     /// Least room between the date and the time.
     const MIN_GAP: f32 = 16.0;
 
-    fn measure(ui: &egui::Ui, cfg: &config::Config, now: &chrono::DateTime<chrono::Local>, seconds: bool) -> Self {
+    fn measure(ui: &egui::Ui, cfg: &config::Config, now: &chrono::DateTime<chrono::Local>, time_format: &str, seconds: bool) -> Self {
         let date = (!cfg.clock.date_format.is_empty())
             .then(|| config::fmt_time(now, &cfg.clock.date_format));
-        let fmt = if seconds { config::with_seconds(&cfg.clock.time_format) } else { cfg.clock.time_format.clone() };
+        let fmt = if seconds { config::with_seconds(time_format) } else { time_format.to_string() };
         let time = config::fmt_time(now, &fmt);
         let font = egui::TextStyle::Body.resolve(ui.style());
         let text_w = |s: &str| {
@@ -1526,6 +1614,7 @@ impl eframe::App for Cowbar {
         self.refresh_monitors();
         self.refresh_pins(&ctx);
         self.hover = None;
+        self.pin_hover = None;
         if hotkey::take() {
             if std::env::var_os("COWBAR_DEBUG").is_some() {
                 eprintln!("cowbar: toggling menu (open was {})", self.menu.open);
@@ -1617,6 +1706,7 @@ impl eframe::App for Cowbar {
         startguard::set_menu_open(self.menu.open);
         let real_pal = self.loaded.pal;
         winstyle::set(cfg.bar.match_windows, &real_pal);
+        anim::set(cfg.bar.minimize_animation);
         if let Some(id) = self.themes.show(&ctx, &real_pal, &cfg.theme)
             && let Err(e) = config::set_theme(&id)
         {
@@ -1643,6 +1733,18 @@ impl eframe::App for Cowbar {
             (t, *x, m, m.top + self.bar_h_px(m) + (4.0 * m.scale) as i32)
         });
         self.preview.update(&ctx, hovered, &pal);
+        // Pinned apps have no window to preview: they get a name tag instead, as long as they're
+        // pointed at. Open programs keep their window preview.
+        match self.pin_hover.clone() {
+            Some((name, x, i)) if self.loaded.cfg.tasks.hover_names && hovered.is_none() => {
+                let m = self.mons[i.min(self.mons.len() - 1)];
+                let y = m.top + self.bar_h_px(m) + (4.0 * m.scale) as i32;
+                self.nametag.show_pin(&ctx, &pal, &name, x, m, y);
+            }
+            _ => self.nametag.show(&ctx, &pal, None),
+        }
+        let alive: Vec<isize> = self.tasks.iter().map(|t| t.hwnd).collect();
+        self.nametag.retain(|h| alive.contains(&h));
 
         if self.updater.should_quit() {
             // The setup is replacing cowbar: quit the normal way (the taskbar comes back, and the
@@ -1654,6 +1756,18 @@ impl eframe::App for Cowbar {
         self.osd_frame(&ctx, &pal);
         let ns = self.net.get();
         self.net_pop.show(&ctx, &pal, &ns);
+
+        // Settings window, and what its buttons open.
+        if let Some(link) = self.settings.show(&ctx, &pal, &self.updater) {
+            let mon = self.mons[0];
+            let y = mon.top + self.bar_h_px(mon) + (2.0 * mon.scale) as i32;
+            let cx = (mon.left + mon.right) / 2;
+            match link {
+                settings::Link::Themes => self.themes.open_at(cx, y, mon),
+                settings::Link::Calendars => self.calendar.open_links_at(cx, y, mon),
+                settings::Link::ConfigFile => open_config(),
+            }
+        }
 
         // Calendar and reminders.
         self.reminders.refresh();
@@ -1754,7 +1868,7 @@ impl eframe::App for Cowbar {
                         self.sampler.poke();
                     }
                 }
-                popup::Action::EditConfig => open_config(),
+                popup::Action::Settings => self.settings.toggle(),
                 popup::Action::Calendars => {
                     let mon = self.mons[0];
                     let y = mon.top + self.bar_h_px(mon) + (2.0 * mon.scale) as i32;
@@ -1782,6 +1896,8 @@ fn main() -> eframe::Result<()> {
             args.get(3).and_then(|s| s.parse().ok()),
         ) {
             appbar::run_watchdog(pid, state);
+            // The bar died without quitting: give the minimize animation back too.
+            anim::restore();
         }
         return Ok(());
     }
@@ -1789,6 +1905,7 @@ fn main() -> eframe::Result<()> {
     // and light/dark mode back.
     if args.get(1).map(String::as_str) == Some("--restore-colors") {
         winstyle::restore();
+        anim::restore();
         return Ok(());
     }
     // `cowbar --install-theme <file>` (what double-clicking a .cowtheme runs), or a theme file
@@ -1843,6 +1960,7 @@ fn main() -> eframe::Result<()> {
     );
     appbar::restore_taskbar();
     winstyle::reset_title_bars();
+    anim::on_quit();
     match &result {
         Ok(()) => gfx::clean_exit(),
         // The graphics setup failed outright (no such GPU, driver error): the next one.
@@ -1883,4 +2001,103 @@ mod clock_tests {
         assert_eq!(a.pill_w, b.pill_w);
         assert_eq!(a.pill_w, 308.0);
     }
+}
+
+/// A tiny bar graph of recent percentages, padded on the left to `width` characters.
+fn spark(values: &std::collections::VecDeque<f32>, width: usize) -> String {
+    const BARS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+    let mut s: String = values
+        .iter()
+        .map(|v| BARS[((v.clamp(0.0, 100.0) / 100.0) * 7.0).round() as usize])
+        .collect();
+    let n = s.chars().count();
+    if n < width {
+        s = format!("{}{s}", "▁".repeat(width - n));
+    }
+    s
+}
+
+#[cfg(test)]
+mod spark_tests {
+    #[test]
+    fn the_cpu_graph_is_always_the_same_width() {
+        let v: std::collections::VecDeque<f32> = [0.0, 50.0, 100.0].into_iter().collect();
+        let s = super::spark(&v, 8);
+        assert_eq!(s.chars().count(), 8);
+        assert!(s.ends_with("▁▅█"));
+    }
+}
+
+/// An icon as two textures: as it is, and a one-color copy (light where the icon is bright, never
+/// fully dark, so it shows up tinted in any theme color).
+fn icon_textures(
+    ctx: &egui::Context,
+    name: &str,
+    img: &tasks::IconImg,
+) -> (egui::TextureHandle, egui::TextureHandle) {
+    let color = egui::ColorImage::from_rgba_unmultiplied([img.w, img.h], &img.rgba);
+    let mono_px = mono_rgba(&img.rgba);
+    let mono = egui::ColorImage::from_rgba_unmultiplied([img.w, img.h], &mono_px);
+    (
+        ctx.load_texture(name, color, egui::TextureOptions::LINEAR),
+        ctx.load_texture(format!("{name}-mono"), mono, egui::TextureOptions::LINEAR),
+    )
+}
+
+/// The one-color copy: each icon's own darkest-to-brightest range stretched over 40%..100%, so
+/// the details inside it (Spotify's waves, Chrome's rings) stay visible in a single color.
+fn mono_rgba(rgba: &[u8]) -> Vec<u8> {
+    let lum = |p: &[u8]| (0.299 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * p[2] as f32) / 255.0;
+    let (mut lo, mut hi) = (1.0_f32, 0.0_f32);
+    for p in rgba.chunks_exact(4).filter(|p| p[3] > 128) {
+        let l = lum(p);
+        lo = lo.min(l);
+        hi = hi.max(l);
+    }
+    let span = (hi - lo).max(0.2);
+    rgba.chunks_exact(4)
+        .flat_map(|p| {
+            let t = ((lum(p) - lo) / span).clamp(0.0, 1.0);
+            let v = ((0.4 + 0.6 * t) * 255.0).round() as u8;
+            [v, v, v, p[3]]
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod mono_tests {
+    #[test]
+    fn the_one_color_copy_keeps_the_shape_and_stays_visible() {
+        let px = [0, 0, 0, 255, 255, 255, 255, 0];
+        let m = super::mono_rgba(&px);
+        assert_eq!(m[3], 255); // shape (alpha) kept
+        assert!(m[0] >= 100); // the darkest part stays a visible grey (40%), not invisible
+        assert_eq!(m[4], 255);
+        assert_eq!(m[7], 0);
+    }
+}
+
+/// The letter shown for a program in "letters instead of icons": the first letter of its name
+/// ("Spotify.exe" -> S, "chrome.exe" -> C), or of its title for Store apps hosted by Windows.
+fn app_letter(hwnd: isize, title: &str) -> char {
+    let from = |s: &str| s.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_ascii_uppercase());
+    let name = tasks::exe_path(hwnd).and_then(|p| {
+        let file = p.rsplit('\\').next()?.to_string();
+        let stem = file.strip_suffix(".exe").or_else(|| file.strip_suffix(".EXE")).unwrap_or(&file).to_string();
+        (!stem.eq_ignore_ascii_case("ApplicationFrameHost")).then_some(stem)
+    });
+    name.as_deref().and_then(from).or_else(|| from(title)).unwrap_or('?')
+}
+
+/// A small rounded tile with a letter on it, in `col`.
+fn letter_tile(p: &egui::Painter, r: egui::Rect, letter: &str, col: Color32) {
+    p.rect_filled(r.shrink(0.5), 4.0, col.gamma_multiply(0.18));
+    p.rect_stroke(r.shrink(0.5), 4.0, egui::Stroke::new(1.0, col.gamma_multiply(0.6)), egui::StrokeKind::Inside);
+    p.text(
+        r.center() + egui::vec2(0.0, 0.5),
+        egui::Align2::CENTER_CENTER,
+        letter,
+        egui::FontId::monospace((r.height() * 0.72).max(9.0)),
+        col,
+    );
 }

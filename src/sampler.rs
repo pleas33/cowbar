@@ -15,6 +15,8 @@ pub struct Snapshot {
     pub desktop_up: bool,
     pub vol: Option<(u32, bool)>,
     pub cpu: f32,
+    /// Average processor speed, MHz (0 if unknown).
+    pub cpu_mhz: u64,
     pub used_gb: f64,
     pub total_gb: f64,
     /// Icons decoded this round that the UI has not uploaded yet: (window, rgba image).
@@ -94,7 +96,7 @@ fn run(
         std::collections::HashMap::new();
     let mut last_slow = Instant::now() - Duration::from_secs(10);
     let mut last_desktop_toggle_guard = Instant::now();
-    let mut slow = (0.0_f32, 0.0_f64, 0.0_f64, None::<(u32, bool)>);
+    let mut slow = (0.0_f32, 0.0_f64, 0.0_f64, None::<(u32, bool)>, 0_u64);
 
     loop {
         // 250 ms ticks, or immediately when poked.
@@ -132,6 +134,13 @@ fn run(
             last_slow = Instant::now();
             if let Some(s) = sys.as_mut() {
                 s.refresh_cpu_usage();
+                s.refresh_cpu_frequency();
+                let cpus = s.cpus();
+                slow.4 = if cpus.is_empty() {
+                    0
+                } else {
+                    cpus.iter().map(|c| c.frequency()).sum::<u64>() / cpus.len() as u64
+                };
                 s.refresh_memory();
                 slow.0 = s.global_cpu_usage();
                 slow.1 = s.used_memory() as f64 / 1e9;
@@ -151,6 +160,7 @@ fn run(
                 desktop_up,
                 vol: slow.3,
                 cpu: slow.0,
+                cpu_mhz: slow.4,
                 used_gb: slow.1,
                 total_gb: slow.2,
                 new_icons: keep_icons,

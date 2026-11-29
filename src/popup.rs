@@ -26,7 +26,8 @@ pub enum Action {
     Unpin(usize),
     TaskManager,
     CloseDesktop,
-    EditConfig,
+    /// Open the settings window.
+    Settings,
     /// Open the themes panel (stock themes, your own, make / import / share).
     Themes,
     /// Open the "linked calendars" page (Google / iPhone calendar links).

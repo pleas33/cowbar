@@ -17,6 +17,10 @@ pub struct Palette {
     pub green: Color32,
     pub teal: Color32,
     pub lavender: Color32,
+    /// Programs that want attention (a new message, ...). Themes without it use their yellow.
+    pub attention: Color32,
+    /// Program icons when "theme the icons" is on. Themes without it use their text color.
+    pub icons: Color32,
 }
 
 /// The non-color part of a theme.
@@ -78,6 +82,14 @@ pub const PRESETS: &[&str] = &[
 ];
 
 pub fn preset(name: &str) -> Option<Palette> {
+    preset_colors(name).map(|mut p| {
+        p.attention = attention_from(&p);
+        p.icons = icons_from(&p);
+        p
+    })
+}
+
+fn preset_colors(name: &str) -> Option<Palette> {
     Some(match name {
         "catppuccin-mocha" => Palette {
             base: c(0x1e1e2e),
@@ -92,6 +104,8 @@ pub fn preset(name: &str) -> Option<Palette> {
             green: c(0xa6e3a1),
             teal: c(0x94e2d5),
             lavender: c(0xb4befe),
+            attention: c(0x000000),
+            icons: c(0x000000),
             style: Style::DEFAULT,
         },
         "catppuccin-latte" => Palette {
@@ -107,6 +121,8 @@ pub fn preset(name: &str) -> Option<Palette> {
             green: c(0x40a02b),
             teal: c(0x179299),
             lavender: c(0x7287fd),
+            attention: c(0x000000),
+            icons: c(0x000000),
             style: Style::DEFAULT,
         },
         "gruvbox" => Palette {
@@ -122,6 +138,8 @@ pub fn preset(name: &str) -> Option<Palette> {
             green: c(0xb8bb26),
             teal: c(0x8ec07c),
             lavender: c(0x83a598),
+            attention: c(0x000000),
+            icons: c(0x000000),
             style: Style::DEFAULT,
         },
         "nord" => Palette {
@@ -137,6 +155,8 @@ pub fn preset(name: &str) -> Option<Palette> {
             green: c(0xa3be8c),
             teal: c(0x8fbcbb),
             lavender: c(0x81a1c1),
+            attention: c(0x000000),
+            icons: c(0x000000),
             style: Style::DEFAULT,
         },
         "tokyo-night" => Palette {
@@ -152,6 +172,8 @@ pub fn preset(name: &str) -> Option<Palette> {
             green: c(0x9ece6a),
             teal: c(0x73daca),
             lavender: c(0x7dcfff),
+            attention: c(0x000000),
+            icons: c(0x000000),
             style: Style::DEFAULT,
         },
         _ => return None,
@@ -173,6 +195,8 @@ pub fn resolve_color(p: &Palette, s: &str) -> Option<Color32> {
         "green" => p.green,
         "teal" => p.teal,
         "lavender" => p.lavender,
+        "attention" => p.attention,
+        "icons" => p.icons,
         other => return parse_hex(other).ok(),
     })
 }
@@ -212,12 +236,26 @@ pub fn contrasting(bg: Color32, candidates: &[Color32]) -> Color32 {
         .unwrap_or(Color32::WHITE)
 }
 
+/// The icons color a theme gets when it doesn't set one: its text color with a third of its
+/// accent mixed in, so themed icons pick up the theme's character but stay apart from the app in
+/// front (drawn in the full accent).
+/// The attention color a theme gets when it doesn't set one: its yellow, or its red when the
+/// yellow is the accent (the app in front would look the same).
+pub fn attention_from(p: &Palette) -> Color32 {
+    if p.yellow == p.accent { p.red } else { p.yellow }
+}
+
+pub fn icons_from(p: &Palette) -> Color32 {
+    let m = |a: u8, b: u8| (a as f32 * 0.7 + b as f32 * 0.3).round() as u8;
+    Color32::from_rgb(m(p.text.r(), p.accent.r()), m(p.text.g(), p.accent.g()), m(p.text.b(), p.accent.b()))
+}
+
 pub fn hex(col: Color32) -> String {
     format!("#{:02x}{:02x}{:02x}", col.r(), col.g(), col.b())
 }
 
 /// Every palette slot, in the order the editor and theme files list them, with what it colors.
-pub const FIELDS: [(&str, &str); 12] = [
+pub const FIELDS: [(&str, &str); 14] = [
     ("base", "bar background"),
     ("surface0", "pill background"),
     ("surface1", "borders"),
@@ -230,6 +268,8 @@ pub const FIELDS: [(&str, &str); 12] = [
     ("green", "CPU"),
     ("teal", "volume"),
     ("lavender", "extra"),
+    ("attention", "apps wanting attention"),
+    ("icons", "app icons (themed icons)"),
 ];
 
 impl Palette {
@@ -247,6 +287,8 @@ impl Palette {
             "green" => &mut self.green,
             "teal" => &mut self.teal,
             "lavender" => &mut self.lavender,
+            "attention" => &mut self.attention,
+            "icons" => &mut self.icons,
             _ => return None,
         })
     }
@@ -326,6 +368,12 @@ pub fn parse_theme(text: &str) -> Result<(String, String, Palette), String> {
             .slot_mut(k)
             .ok_or_else(|| format!("colors.{k}: not a color slot"))?;
         *slot = parse_hex(v).map_err(|e| format!("colors.{k}: {e}"))?;
+    }
+    if !f.colors.contains_key("icons") {
+        pal.icons = icons_from(&pal);
+    }
+    if !f.colors.contains_key("attention") {
+        pal.attention = attention_from(&pal);
     }
     pal.style = f.style.clamped();
     let author: String = f
@@ -616,5 +664,23 @@ mod tests {
         assert_eq!(slug("../../etc"), "etc");
         assert_eq!(slug("???"), "theme");
         assert_eq!(slug("  Ünïcode  dusk "), "n-code-dusk");
+    }
+}
+
+#[cfg(test)]
+mod attention_tests {
+    use super::*;
+
+    #[test]
+    fn themes_without_an_attention_color_use_their_yellow() {
+        let (_, _, p) = parse_theme("name = \"t\"\n[colors]\nyellow = \"#123456\"\n").unwrap();
+        assert_eq!(hex(p.attention), "#123456");
+        let (_, _, p) = parse_theme("name = \"t\"\n[colors]\nattention = \"#ff8800\"\n").unwrap();
+        assert_eq!(hex(p.attention), "#ff8800");
+        assert_eq!(preset("nord").unwrap().attention, preset("nord").unwrap().yellow);
+        let (_, _, p) = parse_theme("name = \"t\"\n[colors]\ntext = \"#abcdef\"\n").unwrap();
+        assert_eq!(p.icons, icons_from(&p));
+        let (_, _, p) = parse_theme("name = \"t\"\n[colors]\nicons = \"#010203\"\n").unwrap();
+        assert_eq!(hex(p.icons), "#010203");
     }
 }
