@@ -43,6 +43,7 @@ pub struct Look {
     title_bars: bool,
     set_dark: bool,
     set_accent: bool,
+    no_transparency: bool,
 }
 
 fn colorref(c: Color32) -> u32 {
@@ -65,6 +66,7 @@ impl Look {
             title_bars: true,
             set_dark: true,
             set_accent: true,
+            no_transparency: true,
         }
     }
 }
@@ -76,11 +78,12 @@ static STYLED: Mutex<Option<HashMap<isize, Look>>> = Mutex::new(None);
 static START: Once = Once::new();
 
 /// Called every frame with the current config and (real, not previewed) theme.
-pub fn set(on: bool, title_bars: bool, dark_mode: bool, accent: bool, pal: &Palette) {
-    let look = (on && (title_bars || dark_mode || accent)).then(|| Look {
+pub fn set(on: bool, title_bars: bool, dark_mode: bool, accent: bool, no_transparency: bool, pal: &Palette) {
+    let look = (on && (title_bars || dark_mode || accent || no_transparency)).then(|| Look {
         title_bars,
         set_dark: dark_mode,
         set_accent: accent,
+        no_transparency,
         ..Look::of(pal)
     });
     *WANT.lock().unwrap_or_else(|e| e.into_inner()) = look;
@@ -95,7 +98,7 @@ fn worker() {
         let want = *WANT.lock().unwrap_or_else(|e| e.into_inner());
         if applied != Some(want) {
             match want {
-                Some(look) if look.set_dark || look.set_accent => apply_system(look),
+                Some(look) if look.set_dark || look.set_accent || look.no_transparency => apply_system(look),
                 _ => restore(),
             }
             applied = Some(want);
@@ -231,6 +234,8 @@ struct Saved {
     colorization_color: Option<u32>,
     accent_color_menu: Option<u32>,
     accent_palette: Option<Vec<u8>>,
+    /// Windows' "transparency effects" (Mica): 1 on, 0 off.
+    enable_transparency: Option<u32>,
 }
 
 fn saved_path() -> std::path::PathBuf {
@@ -245,6 +250,7 @@ fn read_saved() -> Saved {
         colorization_color: get_dword(DWM, "ColorizationColor"),
         accent_color_menu: get_dword(ACCENT, "AccentColorMenu"),
         accent_palette: get_binary(ACCENT, "AccentPalette"),
+        enable_transparency: get_dword(PERSONALIZE, "EnableTransparency"),
     }
 }
 
@@ -262,6 +268,7 @@ fn wanted(look: Look) -> Saved {
         accent_color_menu: Some(abgr),
         // Windows keeps eight shades of the accent; use the theme's color for all of them.
         accent_palette: Some([r, g, b, 0xFF].repeat(8)),
+        enable_transparency: Some(0),
     }
 }
 
@@ -272,6 +279,7 @@ fn write(s: &Saved) {
         (DWM, "AccentColor", s.accent_color),
         (DWM, "ColorizationColor", s.colorization_color),
         (ACCENT, "AccentColorMenu", s.accent_color_menu),
+        (PERSONALIZE, "EnableTransparency", s.enable_transparency),
     ];
     for (key, name, v) in dwords {
         if let Some(v) = v {
@@ -303,8 +311,21 @@ fn apply_system(look: Look) {
         want.accent_color_menu = original.accent_color_menu;
         want.accent_palette = original.accent_palette.clone();
     }
+    if !look.no_transparency {
+        want.enable_transparency = original.enable_transparency;
+    }
     if now == want {
         return;
+    }
+    // A backup from before cowbar managed transparency: add the user's own value to it.
+    if let Ok(t) = std::fs::read_to_string(saved_path())
+        && let Ok(mut b) = serde_json::from_str::<Saved>(&t)
+        && b.enable_transparency.is_none()
+    {
+        b.enable_transparency = now.enable_transparency;
+        if let Ok(j) = serde_json::to_string_pretty(&b) {
+            let _ = std::fs::write(saved_path(), j);
+        }
     }
     // Save the user's own colors once, before the first change.
     let path = saved_path();

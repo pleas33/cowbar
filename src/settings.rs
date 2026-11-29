@@ -110,6 +110,7 @@ const SECTIONS: &[Section] = &[
             s("bar", "match_windows", "Windows matches the theme", "Windows follows the cowbar theme (the three switches below pick which parts). Off: your own Windows colors come back.", Kind::Bool),
             s("bar", "match_title_bars", "  · other apps' title bars", "Programs with a normal Windows title bar get the theme's colors on it.", Kind::Bool),
             s("bar", "match_dark_mode", "  · dark / light mode", "Windows (and the apps that follow it) switch to dark or light with the theme. Browsers follow this too: turn it off to keep your browser's own look.", Kind::Bool),
+            s("bar", "no_transparency", "  · no see-through \"Mica\" effect", "Windows 11 lets a blurred, tinted wallpaper show through the tabs and title area of the window in front. On: that turns solid. Your own setting comes back when this is off or cowbar is uninstalled.", Kind::Bool),
             s("bar", "match_accent", "  · accent color", "Windows' accent color (selections, switches, highlights) becomes the theme's. Some browsers use it too: turn it off to keep your browser's own colors.", Kind::Bool),
             s("bar", "minimize_animation", "Instant minimize & restore", "On: windows vanish and come back instantly. Off: Windows' own animation, which shrinks windows toward the hidden taskbar at the bottom (the wrong way with cowbar at the top). Your own Windows setting returns when cowbar quits.", Kind::BoolNot),
         ],

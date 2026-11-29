@@ -705,7 +705,7 @@ unsafe extern "system" fn proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                     shift_or_alt: held(VK_SHIFT.0) || held(VK_MENU.0),
                     t: k.time as u64,
                 };
-                let (d, lone_win, fresh) = {
+                let (d, lone_win, fresh, close_now) = {
                     let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
                     let fresh = fresh_win_press(&st, &ev);
                     if fresh {
@@ -713,11 +713,22 @@ unsafe extern "system" fn proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                     }
                     // A Win release with nothing pressed in between (decide resets the state).
                     let lone = !ev.down && is_win(ev.vk) && !st.other && !st.swallowed_any;
-                    (decide(&mut st, cfg, ev), lone, fresh)
+                    let d = decide(&mut st, cfg, ev);
+                    // Win pressed while cowbar's menu is open: close it right now (like Esc), not on
+                    // the release, and make the release a non-tap so it neither reopens the menu nor
+                    // reaches Windows.
+                    let close_now = fresh && ev.down && is_win(ev.vk) && cfg.block_start && crate::startguard::menu_open();
+                    if close_now {
+                        st.swallowed_any = true;
+                    }
+                    (d, lone && !close_now, fresh, close_now)
                 };
                 // Explorer can see the physical Win key even when this hook swallows it (seen right
                 // after closing a File Explorer window, when focus falls to Explorer's own desktop
                 // or taskbar): its Start then opens on the release.
+                if close_now {
+                    dispatch(Cmd::Menu);
+                }
                 if fresh && d.verdict == Verdict::Swallow && is_win(ev.vk) {
                     let _ = queue(Inject::Mask);
                 }

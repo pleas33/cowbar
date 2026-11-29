@@ -32,6 +32,10 @@ pub fn set_enabled(on: bool) {
 }
 
 /// Tell the guard whether cowbar's menu is open.
+pub fn menu_open() -> bool {
+    MENU_OPEN.load(Ordering::Relaxed)
+}
+
 pub fn set_menu_open(open: bool) {
     MENU_OPEN.store(open, Ordering::Relaxed);
 }

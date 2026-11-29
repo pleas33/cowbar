@@ -1702,6 +1702,7 @@ impl eframe::App for Cowbar {
             cfg.bar.match_title_bars,
             cfg.bar.match_dark_mode,
             cfg.bar.match_accent,
+            cfg.bar.no_transparency,
             &real_pal,
         );
         anim::set(cfg.bar.minimize_animation);

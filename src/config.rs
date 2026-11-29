@@ -31,6 +31,7 @@ match_windows = true           # Windows follows the theme: title bars, accent c
 match_title_bars = true        # ... other apps' title bars
 match_dark_mode = true         # ... dark / light mode (browsers follow it: false keeps their look)
 match_accent = true            # ... the accent color (browsers use it too)
+no_transparency = true         # ... turn off Windows' see-through "Mica" effect behind tabs and title bars
 minimize_animation = false     # Windows animates minimizing toward the hidden bottom taskbar
                                # (the wrong way); false = windows just vanish and come back
 
@@ -195,6 +196,8 @@ pub struct Bar {
     pub match_title_bars: bool,
     pub match_dark_mode: bool,
     pub match_accent: bool,
+    /// Turn off Windows' transparency effects (Mica) while cowbar runs.
+    pub no_transparency: bool,
     /// Windows' minimize / restore animation (it heads for the hidden bottom taskbar).
     pub minimize_animation: bool,
 }
@@ -365,6 +368,7 @@ impl Default for Bar {
             match_title_bars: true,
             match_dark_mode: true,
             match_accent: true,
+            no_transparency: true,
             minimize_animation: false,
         }
     }
