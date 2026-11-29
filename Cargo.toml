@@ -1,6 +1,6 @@
 [package]
 name = "cowbar"
-version = "2.4.0"
+version = "2.4.1"
 edition = "2024"
 description = "A waybar-style, themeable bar for Windows 11"
 license = "MIT"
