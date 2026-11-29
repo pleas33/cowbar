@@ -1,8 +1,4 @@
 //! Audio output devices: list the active ones and change the Windows default output.
-//!
-//! Changing the default needs the undocumented `IPolicyConfig` interface: the one Windows' own
-//! sound settings and every audio-switcher tool use. Its method order has been stable since
-//! Windows 7, and the order below is what matters, since a wrong slot would call another method.
 #![allow(dead_code, non_snake_case)]
 use std::ffi::c_void;
 
@@ -85,8 +81,7 @@ fn friendly_name(dev: &IMMDevice) -> Option<String> {
 /// Active output devices, in the order Windows lists them.
 pub fn outputs() -> Vec<Device> {
     unsafe {
-        // The UI thread already initialised COM; this is for any other thread. A mode mismatch
-        // error is expected and harmless.
+        // The UI thread already initialised COM; this is for any other thread.
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         let en: IMMDeviceEnumerator = match CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
         {
@@ -116,8 +111,7 @@ pub fn outputs() -> Vec<Device> {
     }
 }
 
-/// Make `id` the default output for apps and media, as Windows' own sound settings do. The
-/// separate "communications" default (voice chat) is left alone on purpose.
+/// Make `id` the default output for apps and media, as Windows' own sound settings do.
 pub fn set_default(id: &str) -> Result<(), String> {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
@@ -148,8 +142,7 @@ fn default_for(role: i32) -> Option<String> {
     }
 }
 
-/// Integration tests against the real audio devices. They are ignored by default (CI machines
-/// have no sound card); run them with `cargo test -- --ignored audio::`.
+/// Integration tests against the real audio devices.
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -170,9 +163,8 @@ mod tests {
         assert_eq!(devs.iter().filter(|d| d.default).count(), 1);
     }
 
-    /// Calls the real SetDefaultEndpoint with the device that is already the default, which
-    /// proves the interface layout without changing anything. It skips itself if the console and
-    /// multimedia defaults differ, because then the call would not be a no-op.
+    /// Calls the real SetDefaultEndpoint with the device that is already the default, which proves
+    /// the interface layout without changing anything.
     #[test]
     #[ignore = "uses the real audio devices"]
     fn setting_the_current_default_again_succeeds_and_changes_nothing() {

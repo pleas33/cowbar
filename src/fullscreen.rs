@@ -1,11 +1,4 @@
 //! Keep the bars out of the way of full-screen apps (games, F11 video, presentations), per monitor.
-//!
-//! A monitor counts as full-screen when the top-most real window over its centre covers the whole
-//! monitor. Looking at the top window, not just the foreground one, means a full-screen video on
-//! one screen hides that screen's bar while you work on another, and a normal window raised over
-//! a full-screen one brings the bar back. While a monitor is full-screen its bar drops to the
-//! bottom of the window stack; afterwards it goes back on top. The bars are never hidden or
-//! closed, so the UI keeps running and nothing has to be re-created.
 use std::ffi::c_void;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -28,16 +21,15 @@ static STARTED: AtomicBool = AtomicBool::new(false);
 /// Bar windows currently sunk behind a full-screen app, so nothing re-raises them meanwhile.
 static LOWERED: Mutex<Vec<isize>> = Mutex::new(Vec::new());
 
-/// A "peek" is on (since this hotkey::now_ms time; 0 = off): a Win tap in a full-screen app
-/// brings the bars back on top, so another open app is a click away.
+/// A "peek" is on (since this hotkey::now_ms time; 0 = off): a Win tap in a full-screen app brings
+/// the bars back on top, so another open app is a click away.
 static PEEK_AT: AtomicU64 = AtomicU64::new(0);
 
 pub fn set_enabled(on: bool) {
     ENABLED.store(on, Ordering::SeqCst);
 }
 
-/// A lone Win tap: show the bars over a full-screen app. Called from the keyboard hook, so it only
-/// flips a flag; the watcher thread does the window work within a few dozen ms.
+/// A lone Win tap: show the bars over a full-screen app.
 pub fn peek() {
     PEEK_AT.store(crate::hotkey::now_ms(), Ordering::SeqCst);
 }
@@ -57,8 +49,7 @@ pub fn is_lowered(hwnd: HWND) -> bool {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Pure decision logic (unit tested below). No Windows calls in here.
-// ---------------------------------------------------------------------------------------------
+// Pure decision logic (unit tested below).
 
 /// What we know about one top-level window.
 #[derive(Clone, Debug)]
@@ -100,7 +91,7 @@ fn covers(w: &RECT, m: &Mon) -> bool {
     w.left <= m.left + 2 && w.top <= m.top + 2 && w.right >= m.right - 2 && w.bottom >= m.bottom - 2
 }
 
-/// The top-most real window over the centre of `mon`. `wins` must be in z-order, top first.
+/// The top-most real window over the centre of `mon`.
 fn top_window<'a>(mon: &Mon, wins: &'a [Cand]) -> Option<&'a Cand> {
     let (cx, cy) = ((mon.left + mon.right) / 2, (mon.top + mon.bottom) / 2);
     wins.iter().find(|w| {
@@ -118,7 +109,6 @@ fn is_fullscreen(mon: &Mon, wins: &[Cand]) -> bool {
 
 // ---------------------------------------------------------------------------------------------
 // Windows glue.
-// ---------------------------------------------------------------------------------------------
 
 fn enumerate() -> Vec<Cand> {
     let mut v: Vec<Cand> = Vec::new();
@@ -198,7 +188,8 @@ pub fn start() {
     }
     let debug = std::env::var_os("COWBAR_DEBUG").is_some();
     std::thread::spawn(move || {
-        // Per monitor: the state last applied to its bar, or None if the bar window didn't exist yet.
+        // Per monitor: the state last applied to its bar, or None if the bar window didn't exist
+        // yet.
         let mut applied: Vec<Option<bool>> = Vec::new();
         let mut seen_peek = 0;
         loop {
@@ -320,8 +311,8 @@ mod tests {
 
     #[test]
     fn a_maximized_window_under_the_bar_is_not_fullscreen() {
-        // The bar reserves the top 36 px, so a maximized window starts below it, with its
-        // invisible 8 px borders sticking out on the other sides.
+        // The bar reserves the top 36 px, so a maximized window starts below it, with its invisible
+        // 8 px borders sticking out on the other sides.
         assert!(!is_fullscreen(
             &M1(),
             &[win("Chrome_WidgetWin_1", -8, 28, 2568, 1398)]

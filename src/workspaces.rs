@@ -1,6 +1,4 @@
-//! Virtual desktops. Windows has no public API to list, create or switch desktops (the
-//! undocumented COM one changes between builds), so this reads the registry state Explorer
-//! maintains and drives the built-in shortcuts: Win+Ctrl+D, Win+Ctrl+Left/Right, Win+Ctrl+F4.
+//! Virtual desktops.
 use std::ffi::c_void;
 
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_BINARY, RegGetValueW};
@@ -69,8 +67,7 @@ fn read_binary(subkey: &str, value: &str) -> Option<Vec<u8>> {
     }
 }
 
-/// Count and current desktop. With a single, never-customised desktop Explorer writes
-/// nothing, so the answer is 1 desktop, index 0.
+/// Count and current desktop.
 pub fn read() -> Desktops {
     const BASE: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer";
     let ids =
@@ -97,9 +94,7 @@ fn held(vk: u16) -> bool {
     unsafe { GetAsyncKeyState(vk as i32) as u16 & 0x8000 != 0 }
 }
 
-/// Press `key` with the given modifiers. A modifier the user is already physically holding (they
-/// pressed Win+Ctrl themselves) is left alone: sending it again would release it early, and
-/// Windows would then open Start when the real key is let go.
+/// Press `key` with the given modifiers.
 fn chord(mods: &[u16], key: u16) {
     let to_press: Vec<u16> = mods
         .iter()
@@ -164,7 +159,8 @@ pub fn close_current() {
     chord(&[VK_LWIN.0, VK_CONTROL.0], VK_F4.0);
 }
 
-/// Move from desktop `from` to desktop `to` by pressing Win+Ctrl+Left/Right the right number of times.
+/// Move from desktop `from` to desktop `to` by pressing Win+Ctrl+Left/Right the right number of
+/// times.
 pub fn switch(from: usize, to: usize) {
     let (key, n) = if to > from {
         (VK_RIGHT.0, to - from)

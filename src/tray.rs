@@ -1,14 +1,5 @@
-//! System tray (notification area) host, and the little box of tray icons that opens from the
-//! arrow on the bar.
-//!
-//! Apps put icons in the tray with `Shell_NotifyIcon`, which sends a WM_COPYDATA to the first
-//! top-level window of class `Shell_TrayWnd`. cowbar creates its own topmost `Shell_TrayWnd`, so
-//! those messages reach cowbar first: an icon appears, changes or goes away on the very message,
-//! with no polling. Every message is then forwarded to Explorer's own (hidden) tray, so Explorer
-//! always has the full set too: if cowbar quits or crashes, nothing is lost.
-//!
-//! Anything else sent to `Shell_TrayWnd` (AppBar messages, including cowbar's own, and the icon
-//! position queries) is passed straight on to Explorer and its answer returned.
+//! System tray (notification area) host, and the little box of tray icons that opens from the arrow
+//! on the bar.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicIsize, AtomicU64, Ordering};
@@ -141,7 +132,7 @@ fn changed() {
     }
 }
 
-/// Apply one Shell_NotifyIcon call. Returns what the caller of Shell_NotifyIcon should see.
+/// Apply one Shell_NotifyIcon call.
 fn apply(msg: u32, nid: &Nid) -> bool {
     let key = if nid.flags & NIF_GUID != 0 && nid.guid != [0; 16] {
         Key::Guid(nid.guid)
@@ -266,7 +257,7 @@ fn raise(hwnd: HWND) {
     }
 }
 
-/// Ask every app to (re)add its tray icons. They go to the topmost Shell_TrayWnd: ours.
+/// Ask every app to (re)add its tray icons.
 fn announce() {
     if let Some(&m) = TASKBAR_CREATED.get() {
         // We receive the broadcast too; this tells the handler it's ours.
@@ -293,7 +284,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         n,
                     );
                     let ok = apply(what, &nid);
-                    // Keep Explorer's tray complete. Its answer doesn't matter to us.
+                    // Keep Explorer's tray complete.
                     let _ = forward(msg, wparam, lparam);
                     return LRESULT(ok as isize);
                 }
@@ -313,9 +304,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             return LRESULT(0);
         }
         if Some(&msg) == TASKBAR_CREATED.get() {
-            // Explorer restarted (or someone announced a taskbar). Its new tray window may now be
-            // above ours: get back on top, then ask apps once more so their icons come to us.
-            // Ignore our own announcement, which we also receive.
+            // Explorer restarted (or someone announced a taskbar).
             if !OWN_ANNOUNCE.swap(false, Ordering::SeqCst) {
                 raise(hwnd);
                 let _ = SetTimer(Some(hwnd), REANNOUNCE_TIMER, 1500, None);
@@ -332,7 +321,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
 
 static OWN_ANNOUNCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Start hosting the tray. Call once, from startup; the window lives on its own thread.
+/// Start hosting the tray.
 pub fn start(ctx: egui::Context) {
     let _ = CTX.set(ctx);
     std::thread::spawn(|| unsafe {
@@ -442,9 +431,8 @@ fn prune() {
     }
 }
 
-// ---------------------------------------------------------------------------------------------
-// The box
-// ---------------------------------------------------------------------------------------------
+// --------------------------------------------------------------------------------------------- The
+// box ---------------------------------------------------------------------------------------------
 
 const TITLE: &str = "cowbar-tray";
 const CELL: f32 = 32.0;

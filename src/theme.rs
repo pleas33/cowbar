@@ -1,4 +1,4 @@
-//! Color palettes. A preset provides every color; `[colors]` in the config overrides single ones.
+//! Color palettes.
 use eframe::egui::Color32;
 
 #[derive(Clone, Copy)]
@@ -19,7 +19,7 @@ pub struct Palette {
     pub lavender: Color32,
 }
 
-/// The non-color part of a theme. Every field is optional in a theme file.
+/// The non-color part of a theme.
 #[derive(Clone, Copy, PartialEq, Debug, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Style {
@@ -258,8 +258,7 @@ impl Palette {
 }
 
 // ---------------------------------------------------------------------------------------------
-// User themes: `.cowtheme` files (TOML) in %APPDATA%\cowbar\themes. The file name without the
-// extension is the theme's id, which is what `theme = "..."` in config.toml refers to.
+// User themes: `.cowtheme` files (TOML) in %APPDATA%\cowbar\themes.
 
 pub const EXT: &str = "cowtheme";
 /// Theme files are a few hundred bytes; anything far bigger is not a theme.
@@ -339,7 +338,7 @@ pub fn parse_theme(text: &str) -> Result<(String, String, Palette), String> {
     Ok((name, author, pal))
 }
 
-/// The text of a theme file. Every color is written out, so the file stands on its own.
+/// The text of a theme file.
 pub fn theme_text(name: &str, author: &str, pal: &Palette) -> String {
     let q = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
     let mut s = String::from(
@@ -381,7 +380,7 @@ pub fn slug(name: &str) -> String {
     }
 }
 
-/// Every readable theme in the themes folder, sorted by name. Broken files are skipped.
+/// Every readable theme in the themes folder, sorted by name.
 pub fn user_themes() -> Vec<UserTheme> {
     let Ok(rd) = std::fs::read_dir(themes_dir()) else {
         return Vec::new();
@@ -478,7 +477,7 @@ fn free_id(base: &str) -> String {
         .unwrap()
 }
 
-/// Write a theme. `id` = Some overwrites that user theme; None makes a new file. Returns the id.
+/// Write a theme.
 pub fn save_user(id: Option<&str>, name: &str, author: &str, pal: &Palette) -> Result<String, String> {
     let dir = themes_dir();
     std::fs::create_dir_all(&dir).map_err(|e| format!("can't create {}: {e}", dir.display()))?;
@@ -500,8 +499,7 @@ pub fn delete_user(id: &str) -> Result<(), String> {
         .map_err(|e| format!("can't delete theme: {e}"))
 }
 
-/// Install theme text (from a file or a paste). An identical theme already installed is reused.
-/// Returns (id, name).
+/// Install theme text (from a file or a paste).
 pub fn install_text(text: &str) -> Result<(String, String), String> {
     let (name, author, pal) = parse_theme(text)?;
     let clean = theme_text(&name, &author, &pal);

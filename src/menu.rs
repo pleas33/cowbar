@@ -1,5 +1,5 @@
-//! cowbar start menu: searchable launcher for apps and Windows settings, with pins,
-//! and power actions, shown as a popup under the bar.
+//! cowbar start menu: searchable launcher for apps and Windows settings, with pins, and power
+//! actions, shown as a popup under the bar.
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 
@@ -18,8 +18,8 @@ enum Kind {
     Open(&'static str),
     /// A classic Control Panel item (main.cpl, powercfg.cpl, ...).
     Control(&'static str),
-    /// A built-in program started with `start`: shells with no Start Menu .lnk to find
-    /// (Windows Terminal is a Store app).
+    /// A built-in program started with `start`: shells with no Start Menu .lnk to find (Windows
+    /// Terminal is a Store app).
     Exe(&'static str),
 }
 
@@ -43,8 +43,7 @@ impl Entry {
     }
 }
 
-/// (name, what to open, search words). Opened pages that don't exist on a given Windows build
-/// simply land on the Settings home page.
+/// (name, what to open, search words).
 const SETTINGS: &[(&str, &str, &str)] = &[
     // System
     (
@@ -488,22 +487,19 @@ pub struct Menu {
     query: String,
     entries: Vec<Entry>,
     pins: Vec<String>,
-    /// Highlighted row, or none: a freshly opened menu highlights nothing, so a stray Enter
-    /// just closes it instead of launching whatever happened to be first.
+    /// Highlighted row, or none: a freshly opened menu highlights nothing, so a stray Enter just
+    /// closes it instead of launching whatever happened to be first.
     sel: Option<usize>,
     seen_focus: bool,
     first_frame: bool,
-    /// Where the cursor was when the menu opened. Until it moves away from there, hovering
-    /// highlights and selects nothing: a cursor that just happens to rest where the menu opens
-    /// must not pick what Enter launches.
+    /// Where the cursor was when the menu opened.
     open_cursor: (i32, i32),
     mouse_moved: bool,
     /// The highlight came from hovering (not arrows or typing): it goes when the mouse leaves.
     sel_by_mouse: bool,
     confirm: Option<&'static str>,
     dbg_focus: Option<bool>,
-    /// When the menu last closed. A click on the launcher button first steals focus (closing
-    /// the menu) and then registers as a click, which would reopen it; this suppresses that.
+    /// When the menu last closed.
     closed_at: Option<std::time::Instant>,
     focus_tries: u8,
 }
@@ -644,8 +640,7 @@ fn term_score(t: &str, e: &Entry) -> Option<i32> {
     best
 }
 
-/// Entries matching every word of the query, best first. Settings rank above apps on equal score
-/// so typing "mouse" puts the mouse pages first.
+/// Entries matching every word of the query, best first.
 fn search(entries: &[Entry], pins: &[String], query: &str) -> Vec<usize> {
     let q = query.trim().to_lowercase();
     let terms: Vec<&str> = q.split_whitespace().collect();
@@ -693,8 +688,7 @@ fn launch(kind: &Kind) {
     }
 }
 
-/// Windows only lets the process that last got input take the foreground. Injecting a
-/// harmless key press first makes that us, so the menu is typeable right after Win+Space.
+/// Windows only lets the process that last got input take the foreground.
 fn grab_focus() {
     use windows::Win32::UI::Input::KeyboardAndMouse::{KEYEVENTF_KEYUP, keybd_event};
     use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, SetForegroundWindow};
@@ -764,18 +758,14 @@ fn power(action: &str) {
 }
 
 impl Menu {
-    /// The Win key went down very recently. Windows' own Start can grab the foreground for a
-    /// moment when Win is pressed (cowbar's start guard then dismisses it), so a focus loss right
-    /// after a Win press is not the user clicking away and must not close the menu. The Win press
-    /// itself delivers the close (or open) through `toggle`.
+    /// The Win key went down very recently.
     fn win_just_pressed() -> bool {
         let win = crate::hotkey::last_win_down_ms();
         win != 0 && crate::hotkey::now_ms().saturating_sub(win) < 1500
     }
 
-    /// Did the user just take focus somewhere else themselves: a real mouse click in the last
-    /// 400 ms (clicking outside the menu), or Alt held (Alt+Tab)? Anything else that takes focus
-    /// is Windows moving it on its own.
+    /// Did the user just take focus somewhere else themselves: a real mouse click in the last 400
+    /// ms (clicking outside the menu), or Alt held (Alt+Tab)?
     fn user_left() -> bool {
         use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_MENU};
         let clicked = crate::hotkey::ms_since_click().is_some_and(|ms| ms < 400);
@@ -859,14 +849,10 @@ impl Menu {
 
             match ui.input(|i| i.viewport().focused) {
                 Some(true) => self.seen_focus = true,
-                // Losing focus means the user clicked elsewhere: close. Except right after a
-                // Win press, when it's Windows' Start grabbing focus (the guard sends it away);
-                // then take focus back instead.
+                // Losing focus means the user clicked elsewhere: close.
                 Some(false) if self.seen_focus => {
-                    // Close only when the user moved on: a click elsewhere, or switching
-                    // away from the keyboard. Windows also hands focus back to the previous
-                    // window on its own after a Win press; that must not close the menu, or the
-                    // next Win tap would find it shut and reopen it instead of closing it.
+                    // Close only when the user moved on: a click elsewhere, or switching away from
+                    // the keyboard.
                     if Self::win_just_pressed() || !Self::user_left() {
                         self.seen_focus = false;
                         self.focus_tries = 20;
@@ -892,7 +878,7 @@ impl Menu {
                 close = true;
             }
 
-            // Empty query: pinned items first, then every app. Otherwise ranked matches.
+            // Empty query: pinned items first, then every app.
             let searching = !self.query.trim().is_empty();
             let mut pinned_n = 0;
             let hits: Vec<usize> = if searching {
@@ -914,7 +900,6 @@ impl Menu {
                 h
             };
             // Nothing is highlighted while the search box is empty, so Enter is a safe way out.
-            // Typing a search highlights its best match, so Enter launches that.
             if hits.is_empty() {
                 self.sel = None;
             } else if searching && self.sel.is_none() {
@@ -1118,15 +1103,15 @@ impl Menu {
                             }
                         }
                     }
-                    // Mouse left the list: a highlight it made goes with it, so Enter just
-                    // closes again.
+                    // Mouse left the list: a highlight it made goes with it, so Enter just closes
+                    // again.
                     if self.sel_by_mouse && !any_hovered {
                         self.sel = None;
                         self.sel_by_mouse = false;
                     }
                 });
 
-            // Power row pinned to the bottom. (Themes live in the bar's right-click menu.)
+            // Power row pinned to the bottom.
             let row_rect = egui::Rect::from_min_max(
                 egui::pos2(inner.left(), inner.bottom() - 34.0),
                 inner.right_bottom(),

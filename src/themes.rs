@@ -1,7 +1,4 @@
-//! Themes panel, opened from any right-click menu on the bar. Pick a stock theme or one of your
-//! own (hovering one previews it on the bar), make or edit one with live preview, and share themes
-//! as `.cowtheme` files: save to a file, copy as text, import files, or drop them on the panel or
-//! the bar. "get more" opens the community gallery.
+//! Themes panel, opened from any right-click menu on the bar.
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -30,9 +27,7 @@ struct Editor {
     author: String,
     pal: Palette,
     hex: Vec<String>,
-    /// Picker state per slot. egui's own picker remembers its state by color value, so two
-    /// slots with the same color (accent and yellow often are) could trade state and write back
-    /// a drifted color. Each slot keeps its own here instead.
+    /// Picker state per slot.
     hsva: Vec<egui::ecolor::Hsva>,
     sel: usize,
 }
@@ -184,7 +179,7 @@ impl Themes {
         self.status = Some((msg.into(), err, Instant::now()));
     }
 
-    /// Install dropped files (on the panel or the bar). Returns the id to switch to.
+    /// Install dropped files (on the panel or the bar).
     pub fn install_dropped(&mut self, files: &[egui::DroppedFileHandle]) -> Option<String> {
         let mut apply = None;
         for f in files {
@@ -246,7 +241,7 @@ impl Themes {
             .ok();
     }
 
-    /// Finish a file dialog that has returned. Returns a theme id to switch to.
+    /// Finish a file dialog that has returned.
     fn poll_dialog(&mut self, ctx: &egui::Context) -> Option<String> {
         let slot = self.dialog.as_ref()?;
         let Some(done) = slot.lock().ok().and_then(|mut g| g.take()) else {
@@ -277,9 +272,7 @@ impl Themes {
         apply
     }
 
-    /// Draw the panel. `pal` is the configured palette (the panel never previews itself, so it
-    /// stays readable while a theme is tried on the bar); `current` is the configured theme id.
-    /// Returns a theme id the user picked, for the caller to write to config.toml.
+    /// Draw the panel.
     pub fn show(&mut self, ctx: &egui::Context, pal: &Palette, current: &str) -> Option<String> {
         let mut apply = self.poll_dialog(ctx);
         if !self.open {
@@ -612,7 +605,7 @@ impl Themes {
         );
     }
 
-    /// One theme row. Returns whether the mouse is over it.
+    /// One theme row.
     #[allow(clippy::too_many_arguments)]
     fn row(
         ui: &mut egui::Ui,
@@ -799,10 +792,7 @@ impl Themes {
             egui::pos2(body.right(), body.bottom() - 58.0),
         );
         let mut pc = ui.new_child(egui::UiBuilder::new().max_rect(picker_rect));
-        // The picker's square is slider_width tall, with three slider rows under it. Size it to
-        // the space it has: when it overflowed, its dark bottom edge lay under the save button,
-        // so the click on save also picked a near-black color right before saving. The clip
-        // rect makes sure nothing outside its box can take a click either way.
+        // The picker's square is slider_width tall, with three slider rows under it.
         let rows = 3.0 * (pc.spacing().interact_size.y + pc.spacing().item_spacing.y) + 8.0;
         pc.spacing_mut().slider_width = (picker_rect.width() - 120.0)
             .min(picker_rect.height() - rows)

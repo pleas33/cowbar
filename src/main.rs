@@ -43,8 +43,7 @@ use windows::Win32::Foundation::HWND;
 struct Cowbar {
     /// The bar on the primary monitor (the window eframe created).
     guard: appbar::AppBarGuard,
-    /// Bars on the other monitors; `guards[i]` belongs to `mons[i + 1]`. `None` until the
-    /// window exists and has been registered.
+    /// Bars on the other monitors; `guards[i]` belongs to `mons[i + 1]`.
     guards: Vec<Option<appbar::AppBarGuard>>,
     mons: Vec<appbar::Mon>,
     mons_at: Instant,
@@ -109,7 +108,7 @@ fn mtime() -> Option<SystemTime> {
         .ok()
 }
 
-/// Where "Donate" in the right-click menu goes. cowbar is free; donations keep it going.
+/// Where "Donate" in the right-click menu goes.
 const DONATE_URL: &str = "https://github.com/sponsors/pleas33";
 
 fn open_config() {
@@ -185,8 +184,7 @@ fn already_running_box() {
     }
 }
 
-/// Claim cowbar's per-user mutex, which the process then holds until it exits. False if another
-/// copy holds it for 3 s (a copy that's just quitting, as during an update, gets that long).
+/// Claim cowbar's per-user mutex, which the process then holds until it exits.
 fn single_instance() -> bool {
     use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError};
     use windows::Win32::System::Threading::CreateMutexW;
@@ -312,7 +310,7 @@ impl Cowbar {
         me
     }
 
-    /// Hot reload: if the file changed, re-read it. A bad file keeps the last good config.
+    /// Hot reload: if the file changed, re-read it.
     fn check_config(&mut self, ctx: &egui::Context) {
         if self.cfg_checked.elapsed() < Duration::from_millis(500) {
             return;
@@ -426,8 +424,8 @@ impl Cowbar {
         ctx.all_styles_mut(|style| {
             style.visuals.override_text_color = Some(text);
             style.spacing.item_spacing = egui::vec2(4.0, 0.0);
-            // A bar is all icons and small pills, so hover labels should appear at once rather
-            // than after egui's usual pause.
+            // A bar is all icons and small pills, so hover labels should appear at once rather than
+            // after egui's usual pause.
             style.interaction.tooltip_delay = 0.05;
             for f in style.text_styles.values_mut() {
                 f.size = size;
@@ -435,7 +433,7 @@ impl Cowbar {
         });
     }
 
-    /// Adopt the sampler's newest snapshot. Cheap: it only copies what the sampler already gathered.
+    /// Adopt the sampler's newest snapshot.
     fn adopt_snapshot(&mut self, ctx: &egui::Context) {
         if self
             .sampler
@@ -459,7 +457,8 @@ impl Cowbar {
         self.cpu = snap.cpu;
         self.used_gb = snap.used_gb;
         self.total_gb = snap.total_gb;
-        // Our own click just toggled show-desktop; for a moment Windows still reports the old state.
+        // Our own click just toggled show-desktop; for a moment Windows still reports the old
+        // state.
         if self.desktop_toggled_at.elapsed() > Duration::from_millis(900) {
             self.desktop_up = snap.desktop_up;
         }
@@ -475,16 +474,15 @@ impl Cowbar {
     }
 
     /// Re-read the pinned apps (someone may have pinned or unpinned one anywhere in Windows) and
-    /// load the icons of any new pins. Icons come from the shell, which is quick for a handful of
-    /// shortcuts, so this runs on the UI thread but only every few seconds.
+    /// load the icons of any new pins.
     fn refresh_pins(&mut self, ctx: &egui::Context) {
         if self.pins_at.elapsed() < Duration::from_secs(3) {
             return;
         }
         self.pins_at = Instant::now();
         let fresh = pins::list();
-        // Load icons for any pin that has none yet, also for the pins read at startup (which
-        // the "list changed" check below would otherwise skip forever).
+        // Load icons for any pin that has none yet, also for the pins read at startup (which the
+        // "list changed" check below would otherwise skip forever).
         let missing = self.pins.iter().any(|p| !self.pin_icons.contains_key(&p.lnk));
         if fresh == self.pins && !missing {
             return;
@@ -552,8 +550,7 @@ impl Cowbar {
         self.osd.draw(ctx, pal);
     }
 
-    /// Bar height in physical pixels on `mon`. `bar.height` is given for the primary monitor; other
-    /// monitors get the same height in points, so the bars look the same size on every screen.
+    /// Bar height in physical pixels on `mon`.
     fn bar_h_px(&self, mon: appbar::Mon) -> i32 {
         let base = self.mons.first().map_or(1.0, |m| m.scale).max(0.5);
         ((self.docked_height as f32 / base) * mon.scale)
@@ -566,7 +563,7 @@ impl Cowbar {
         self.picker.open_at(right_px, y_px, mon);
     }
 
-    /// Draw one bar. `idx` is the monitor (0 = primary); the bar fills `ui`'s window.
+    /// Draw one bar.
     fn draw_bar(
         &mut self,
         ui: &mut egui::Ui,
@@ -578,8 +575,7 @@ impl Cowbar {
         let ppp = ctx.pixels_per_point();
         let mon = self.mons[idx.min(self.mons.len() - 1)];
         // This bar's window sits at the monitor's top-left, so a local point maps to a physical
-        // screen pixel by scaling with this window's own pixels-per-point. Popups are positioned
-        // in physical pixels, because points mean different things on differently scaled screens.
+        // screen pixel by scaling with this window's own pixels-per-point.
         let to_px = move |x: f32| mon.left + (x * ppp).round() as i32;
         let radius = cfg.bar.radius;
         if std::env::var_os("COWBAR_DEBUG").is_some() {
@@ -610,8 +606,7 @@ impl Cowbar {
         let inner = rect.shrink2(egui::vec2(4.0, 3.0));
         let popup_y = mon.top + self.bar_h_px(mon) + (2.0 * mon.scale) as i32;
 
-        // Right-click on empty bar space: a menu with Task Manager first. Registered before
-        // anything else, so every pill and icon drawn on top keeps its own right-click.
+        // Right-click on empty bar space: a menu with Task Manager first.
         let bg = ui.interact(rect, ui.scope_id().with("bar-bg"), egui::Sense::click());
         if bg.secondary_clicked()
             && let Some(p) = bg.interact_pointer_pos()
@@ -628,11 +623,7 @@ impl Cowbar {
             );
         }
 
-        // Left: launcher button + open programs (icons only). Desktop pills sit between this
-        // area and the clock, so the program list stops short of them.
-        // The clock pill's exact size, measured from its text before anything is drawn, so both
-        // sides can keep clear of it: at least the classic 260 px, wider when the date and time
-        // need it (a laptop needed 321 px, and the media title ran under the time).
+        // Left: launcher button + open programs (icons only).
         let clock_now = chrono::Local::now();
         let clock = ClockLayout::measure(ui, cfg, &clock_now);
         let clock_half = if cfg.clock.enabled { clock.pill_w / 2.0 } else { 130.0 };
@@ -682,9 +673,7 @@ impl Cowbar {
         // Pins are launchers, not windows: a tighter slot so a row of them costs little space.
         let pin_slot = egui::vec2(icon_size + 4.0, slot.y);
 
-        // Pinned apps: their own strip, XP quick-launch style, ending in a thin divider. A pin
-        // whose app is already running gets a small dot; clicking it focuses that window
-        // instead of starting a second copy.
+        // Pinned apps: their own strip, XP quick-launch style, ending in a thin divider.
         let running_exes: Vec<(String, isize)> = self
             .tasks
             .iter()
@@ -844,12 +833,11 @@ impl Cowbar {
             self.sampler.poke();
         }
 
-        // Right: laid out right-to-left, so the first item added is the rightmost. The last 18 px
-        // of the bar belong to the show-desktop strip.
+        // Right: laid out right-to-left, so the first item added is the rightmost.
         let strip_w = 18.0_f32;
-        // The right side starts one pill gap (4 px, like between the other pills) after the
-        // clock's measured edge, and nothing is drawn left of that: a long song title shrinks
-        // and scrolls instead of running into the clock.
+        // The right side starts one pill gap (4 px, like between the other pills) after the clock's
+        // measured edge, and nothing is drawn left of that: a long song title shrinks and scrolls
+        // instead of running into the clock.
         let right_rect = egui::Rect::from_min_max(
             egui::pos2(rect.center().x + clock_half + 4.0, inner.min.y),
             egui::pos2(inner.max.x - strip_w - 2.0, inner.max.y),
@@ -863,10 +851,8 @@ impl Cowbar {
         // Tight spacing on the right so the media player gets the room.
         right.spacing_mut().item_spacing.x = 4.0;
 
-        // Show desktop: a strip at the far top-right corner, like the thin button at the right
-        // end of the Windows taskbar. Click to hide every window, click again to bring them back.
-        // It is a faint divider at rest, fades in on hover, and stays lit while the desktop is
-        // shown. The whole height and width of the strip is clickable, corner included.
+        // Show desktop: a strip at the far top-right corner, like the thin button at the right end
+        // of the Windows taskbar.
         let strip =
             egui::Rect::from_min_max(egui::pos2(rect.max.x - strip_w, rect.min.y), rect.max);
         let strip_id = ui.scope_id().with(("show-desktop", idx));
@@ -1127,8 +1113,8 @@ impl Cowbar {
         // A fixed gap between the media player and the pills to its right.
         right.add_space(12.0);
 
-        // Media pill: "artist - title", prev / play-pause / next, and an arrow that opens the
-        // audio output picker. Hidden when nothing plays.
+        // Media pill: "artist - title", prev / play-pause / next, and an arrow that opens the audio
+        // output picker.
         if cfg.media.enabled
             && let Some(now) = self.media.now(idx) {
                 let label = if now.artist.is_empty() {
@@ -1251,8 +1237,7 @@ impl Cowbar {
                     }
                     let col = if now.playing { pal.text } else { pal.subtext };
                     let r = marquee(ui, &label, cfg.media.max_chars, col, cfg.bar.font_size);
-                    // No tooltip: it covered the whole player. With several apps playing, the
-                    // hand cursor says it's clickable, and a click switches between them.
+                    // No tooltip: it covered the whole player.
                     let multi = now.sources > 1;
                     if multi && r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                         cmd = Some(media::Cmd::Source);
@@ -1266,7 +1251,7 @@ impl Cowbar {
                 }
             }
 
-        // Desktops: "1 2 +" just left of the clock. Click a number to switch, + adds one.
+        // Desktops: "1 2 +" just left of the clock.
         if cfg.workspaces.enabled {
             let ws_rect = egui::Rect::from_min_max(
                 egui::pos2(center_left - ws_w, inner.min.y),
@@ -1421,7 +1406,7 @@ impl ClockLayout {
         Self::fit(date, time, date_w, time_w, ui.spacing().item_spacing.x)
     }
 
-    /// The sizes, given the text widths. `spacing`: egui's gap between items in a row.
+    /// The sizes, given the text widths.
     fn fit(date: Option<String>, time: String, date_w: f32, time_w: f32, spacing: f32) -> Self {
         let needed = match date {
             Some(_) => date_w + Self::MIN_GAP + time_w,
@@ -1443,8 +1428,7 @@ fn truncate(s: &str, max: usize) -> String {
     }
 }
 
-/// A label `max_chars` wide. Short text sits still; longer text scrolls sideways (pausing at
-/// the start) and loops. Returns the click response.
+/// A label `max_chars` wide.
 fn marquee(ui: &mut egui::Ui, text: &str, max_chars: usize, color: egui::Color32, size: f32) -> egui::Response {
     let font = egui::FontId::monospace(size);
     let cell = ui.fonts_mut(|f| f.glyph_width(&font, 'M'));
@@ -1501,8 +1485,8 @@ impl eframe::App for Cowbar {
             self.menu.toggle();
         }
         if let Some(n) = hotkey::take_app_cmd() {
-            // Win+N acts like clicking the Nth icon on the bar: focus it, or minimize it if it
-            // is already the focused window.
+            // Win+N acts like clicking the Nth icon on the bar: focus it, or minimize it if it is
+            // already the focused window.
             if let Some(t) = self.tasks.get(n as usize - 1) {
                 tasks::activate(t);
                 self.sampler.poke();
@@ -1575,7 +1559,7 @@ impl eframe::App for Cowbar {
             });
         }
 
-        // Popups. The monitor they belong to is wherever the interaction came from.
+        // Popups.
         let ppp = ctx.pixels_per_point();
         let primary_h = self.bar_h_px(self.mons[0]);
         let menu_h = self.bar_h_px(self.menu.mon);
@@ -1611,8 +1595,8 @@ impl eframe::App for Cowbar {
         self.preview.update(&ctx, hovered, &pal);
 
         if self.updater.should_quit() {
-            // The setup is replacing cowbar: quit the normal way (the taskbar comes back, and
-            // the setup starts the new version when it's done).
+            // The setup is replacing cowbar: quit the normal way (the taskbar comes back, and the
+            // setup starts the new version when it's done).
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         self.media.set_bars(self.mons.len());
@@ -1630,7 +1614,8 @@ impl eframe::App for Cowbar {
 
         // Audio output picker.
         if let Some(id) = self.picker.show(&ctx, &pal) {
-            // Changing the default device can block on a misbehaving driver: never on the UI thread.
+            // Changing the default device can block on a misbehaving driver: never on the UI
+            // thread.
             let errors = self.audio_errors.clone();
             std::thread::Builder::new()
                 .name("cowbar-audio-set".into())
@@ -1737,8 +1722,7 @@ fn main() -> eframe::Result<()> {
         return Ok(());
     }
     // `cowbar --install-theme <file>` (what double-clicking a .cowtheme runs), or a theme file
-    // dropped onto cowbar.exe: install it, switch to it, say so, and exit. A running bar picks the
-    // change up from config.toml on its own.
+    // dropped onto cowbar.exe: install it, switch to it, say so, and exit.
     let theme_arg = match args.get(1).map(String::as_str) {
         Some("--install-theme") => args.get(2).cloned(),
         Some(a) if a.to_lowercase().ends_with(&format!(".{}", theme::EXT)) => Some(a.to_string()),

@@ -1,14 +1,4 @@
-//! Hang detection. The UI thread bumps a heartbeat every frame. If it goes quiet for too long, a
-//! monitor thread writes a report with the UI thread's call stack (module + offset per frame, and
-//! the function name when the symbols are there) to `%APPDATA%\cowbar\hang-<time>.txt`, so a
-//! freeze leaves evidence instead of just "not responding".
-//!
-//! A freeze that lasts `RECOVER_AFTER` (far beyond any slow frame: the bar repaints twice a
-//! second) is treated as a deadlock, and cowbar recovers by itself rather than leave the PC with
-//! no taskbar: it starts a fresh copy and ends this one (the watchdog puts the Windows taskbar
-//! back in between). A second freeze soon after also moves to the next graphics setup, in case
-//! the GPU is the cause; after several, cowbar stops restarting and just exits, so the Windows
-//! taskbar comes back. Freezes during the startup trial are gfx.rs's to handle, not ours.
+//! Hang detection.
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -33,8 +23,7 @@ static UI_THREAD: AtomicU32 = AtomicU32::new(0);
 static BEAT_MS: AtomicU64 = AtomicU64::new(0);
 static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
 
-/// A frozen UI is declared after this long without a heartbeat. The bar repaints at least twice a
-/// second, so five seconds of silence is a real stall, not a slow frame.
+/// A frozen UI is declared after this long without a heartbeat.
 pub const STALL_AFTER: Duration = Duration::from_secs(5);
 
 /// A freeze this long is a deadlock, not a slow frame: recover (see the module docs).
@@ -68,8 +57,7 @@ fn unix_now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-/// The freeze times still inside the window, with `now` added. Kept in `recoveries.txt`, one
-/// Unix time per line, so the count survives the restarts it causes.
+/// The freeze times still inside the window, with `now` added.
 fn record_freeze(previous: &str, now: u64) -> Vec<u64> {
     let mut v: Vec<u64> = previous
         .lines()
@@ -92,7 +80,7 @@ fn recover() {
         Recovery::NextSetup => crate::gfx::relaunch(true),
         Recovery::GiveUp => {}
     }
-    // The UI thread is stuck, so a normal exit would hang too. The watchdog restores the taskbar.
+    // The UI thread is stuck, so a normal exit would hang too.
     unsafe {
         use windows::Win32::System::Threading::TerminateProcess;
         let _ = TerminateProcess(GetCurrentProcess(), 4);

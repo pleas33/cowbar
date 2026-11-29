@@ -1,5 +1,4 @@
-//! Default output volume via WASAPI. Follows the default device: if you (or Windows, or the
-//! output picker) switch devices, the next read opens the new one.
+//! Default output volume via WASAPI.
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::{IMMDeviceEnumerator, MMDeviceEnumerator, eConsole, eRender};
 use windows::Win32::System::Com::{
@@ -23,7 +22,7 @@ impl Volume {
         }
     }
 
-    /// (percent 0..=100, muted). Re-opens the device if it vanished or the default changed.
+    /// (percent 0..=100, muted).
     pub fn read(&mut self) -> Option<(u32, bool)> {
         let now = default_id();
         if self.ep.is_none() || now != self.id {
@@ -94,9 +93,8 @@ fn open() -> Option<IAudioEndpointVolume> {
     }
 }
 
-/// Change the default output volume by `delta` percentage points (clamped to 0..=100) and
-/// unmute if it was raised. One worker thread applies every change in order, adding up any
-/// that arrive while it's busy, so fast scrolling can't apply out of order or skip.
+/// Change the default output volume by `delta` percentage points (clamped to 0..=100) and unmute if
+/// it was raised.
 pub fn nudge(delta: i32) {
     let _ = worker().send(Op::Nudge(delta));
 }
@@ -154,8 +152,7 @@ fn worker() -> &'static std::sync::mpsc::Sender<Op> {
 
 static SET_TX: std::sync::OnceLock<std::sync::mpsc::Sender<u32>> = std::sync::OnceLock::new();
 
-/// Set the default output to `pct` (0..=100). Fast drags are coalesced: a worker thread (which
-/// owns its own COM objects) only applies the newest value, and unmutes when raised above 0.
+/// Set the default output to `pct` (0..=100).
 pub fn set(pct: u32) {
     let tx = SET_TX.get_or_init(|| {
         let (tx, rx) = std::sync::mpsc::channel::<u32>();

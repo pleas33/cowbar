@@ -1,6 +1,4 @@
-//! On-screen display for the volume and media keys, replacing Windows' own pop-up. It drops in
-//! under the bar, centered on the monitor the mouse is on, then fades out. Shape and motion come
-//! from the theme's [style].
+//! On-screen display for the volume and media keys, replacing Windows' own pop-up.
 
 use std::time::{Duration, Instant};
 
@@ -63,7 +61,7 @@ fn ease_out(t: f32) -> f32 {
 }
 
 impl Osd {
-    /// Show (or update) the pop-up. `y_px` is just under the bar on `mon`.
+    /// Show (or update) the pop-up.
     pub fn show_now(&mut self, what: Show, mon: Mon, y_px: i32) {
         let now = Instant::now();
         if self.what.is_none() {

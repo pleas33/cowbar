@@ -147,10 +147,8 @@ pub fn monitor_index_at_cursor(mons: &[Mon]) -> usize {
     0
 }
 
-/// Put the popup window titled `title` at physical screen pixel (`x`, `y`) on `mon`, sized
-/// `w_pts` x `h_pts` points at that monitor's own scale, kept inside the monitor. Popups are
-/// placed in physical pixels because logical coordinates mean different things on monitors with
-/// different scaling. Safe to call every frame; does nothing until the window exists.
+/// Put the popup window titled `title` at physical screen pixel (`x`, `y`) on `mon`, sized `w_pts`
+/// x `h_pts` points at that monitor's own scale, kept inside the monitor.
 pub fn place_popup(title: &str, mon: Mon, x: i32, y: i32, w_pts: f32, h_pts: f32) {
     let w = (w_pts * mon.scale).round() as i32;
     let h = (h_pts * mon.scale).round() as i32;
@@ -175,9 +173,8 @@ pub fn place_popup(title: &str, mon: Mon, x: i32, y: i32, w_pts: f32, h_pts: f32
     }
 }
 
-/// winit answers WM_NCCALCSIZE for undecorated windows by leaving a 1px band along the top
-/// outside the client area, which Windows paints light grey: the "white line" above the bar.
-/// Answer it ourselves so the client area is the whole window, whatever the style bits say.
+/// winit answers WM_NCCALCSIZE for undecorated windows by leaving a 1px band along the top outside
+/// the client area, which Windows paints light grey: the "white line" above the bar.
 unsafe extern "system" fn no_frame_proc(
     hwnd: HWND,
     msg: u32,
@@ -198,11 +195,10 @@ unsafe extern "system" fn no_frame_proc(
     unsafe { CallWindowProcW(old, hwnd, msg, wparam, lparam) }
 }
 
-/// (window, its previous window procedure). Plain GWLP_WNDPROC subclassing, not comctl32's
-/// SetWindowSubclass: without a v6 manifest Windows loads comctl32 v5, which lacks it.
+/// (window, its previous window procedure).
 static OLD_PROCS: std::sync::Mutex<Vec<(isize, isize)>> = std::sync::Mutex::new(Vec::new());
 
-/// Make the whole window client area. Cheap to call every frame: does nothing once installed.
+/// Make the whole window client area.
 pub fn fill_client(hwnd: HWND) {
     unsafe {
         let mine = no_frame_proc as *const () as usize as isize;
@@ -229,9 +225,8 @@ pub fn fill_client(hwnd: HWND) {
     }
 }
 
-/// Overlay windows (the volume pop-up): never take focus from what the user is doing, and let
-/// DWM round the corners, with its soft shadow, to roughly the theme's radius. Cheap to call
-/// every frame: does the work only when the window or the look changes.
+/// Overlay windows (the volume pop-up): never take focus from what the user is doing, and let DWM
+/// round the corners, with its soft shadow, to roughly the theme's radius.
 pub fn style_overlay(title: &str, radius: f32, border: eframe::egui::Color32, show_border: bool) {
     use windows::Win32::UI::WindowsAndMessaging::{GWL_EXSTYLE, WS_EX_NOACTIVATE};
     static DONE: std::sync::Mutex<(isize, u32, u32)> = std::sync::Mutex::new((0, 0, 0));
@@ -284,17 +279,13 @@ pub fn find_window(title: &str) -> Option<HWND> {
 // Docking one bar
 // ---------------------------------------------------------------------------------------------
 
-/// A bar registered as an AppBar on one monitor. Dropping it releases that monitor's space;
-/// it does not touch the taskbar (see `restore_taskbar`).
+/// A bar registered as an AppBar on one monitor.
 pub struct AppBarGuard {
     hwnd: HWND,
     rc: RECT,
     /// cowbar set this monitor's work area itself (see `keep_work_area`): put it back on drop.
     work_set: bool,
-    /// When cowbar last set the work area, and how long to wait before the next try. If Explorer
-    /// puts its own work area straight back, setting ours again would start a loop: each change
-    /// makes Explorer's taskbars re-dock and recompute it (seen at 4x a second, a whole CPU core
-    /// in Explorer). So each quick revert doubles the wait, up to a minute.
+    /// When cowbar last set the work area, and how long to wait before the next try.
     work_last: Option<std::time::Instant>,
     work_backoff: std::time::Duration,
 }
@@ -302,8 +293,8 @@ pub struct AppBarGuard {
 const WORK_BACKOFF_MIN: std::time::Duration = std::time::Duration::from_secs(1);
 const WORK_BACKOFF_MAX: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// The next wait after a set at `last`: double it if Explorer undid the last one within 10 s,
-/// back to the minimum if ours held for a while.
+/// The next wait after a set at `last`: double it if Explorer undid the last one within 10 s, back
+/// to the minimum if ours held for a while.
 fn next_backoff(since_last: Option<std::time::Duration>, cur: std::time::Duration) -> std::time::Duration {
     match since_last {
         Some(d) if d < std::time::Duration::from_secs(10) => (cur * 2).min(WORK_BACKOFF_MAX),
@@ -312,11 +303,11 @@ fn next_backoff(since_last: Option<std::time::Duration>, cur: std::time::Duratio
 }
 
 impl AppBarGuard {
-    /// Register `hwnd` as an AppBar. It reserves nothing until `place_on` is called.
+    /// Register `hwnd` as an AppBar.
     pub fn register(hwnd: HWND) -> Self {
         unsafe {
-            // A bar must not be draggable, resizable or minimisable (Win+D would otherwise hide
-            // it with everything else): drop the frame and the min/max buttons.
+            // A bar must not be draggable, resizable or minimisable (Win+D would otherwise hide it
+            // with everything else): drop the frame and the min/max buttons.
             let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
             let drop =
                 (WS_THICKFRAME.0 | WS_MAXIMIZEBOX.0 | WS_MINIMIZEBOX.0 | WS_SYSMENU.0) as isize;
@@ -402,11 +393,9 @@ impl AppBarGuard {
 }
 
 impl AppBarGuard {
-    /// Windows is meant to shrink the monitor's work area for a registered AppBar, but on
-    /// secondary monitors it often doesn't (notably with the taskbar hidden): maximized windows
-    /// then cover the bar, and look full-screen to cowbar. So check the work area and, when it
-    /// starts above the bar's bottom edge, set it ourselves. Explorer can reset it later (display
-    /// changes, restarts): this runs every frame and only acts when it's wrong.
+    /// Windows is meant to shrink the monitor's work area for a registered AppBar, but on secondary
+    /// monitors it often doesn't (notably with the taskbar hidden): maximized windows then cover
+    /// the bar, and look full-screen to cowbar.
     fn keep_work_area(&mut self) {
         use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromRect};
         use windows::Win32::UI::WindowsAndMessaging::{
@@ -438,7 +427,7 @@ impl AppBarGuard {
             work.top = work.top.max(self.rc.bottom);
             work.bottom = mi.rcMonitor.bottom;
             // No SPIF_SENDCHANGE: broadcasting the change makes Explorer recompute work areas,
-            // which wipes this one again, a loop. New and re-maximized windows read it anyway.
+            // which wipes this one again, a loop.
             if SystemParametersInfoW(
                 SPI_SETWORKAREA,
                 0,
@@ -488,8 +477,7 @@ impl Drop for AppBarGuard {
     }
 }
 
-/// Reserve `height` pixels along the top of `mon` and move the window there. Returns the rectangle
-/// Windows actually granted (another bar on the same edge can push it down).
+/// Reserve `height` pixels along the top of `mon` and move the window there.
 fn place(hwnd: HWND, mon: Mon, height: i32) -> RECT {
     let want = RECT {
         left: mon.left,
@@ -504,9 +492,7 @@ fn place(hwnd: HWND, mon: Mon, height: i32) -> RECT {
         abd.rc = want;
         SHAppBarMessage(ABM_QUERYPOS, &mut abd);
         // Windows trims the rectangle around other bars on the screen, including the native
-        // taskbar, which is still visible for a moment at login. Keeping its trim would leave
-        // the bar floating below the top edge (and a gap in the corner) until the next monitor
-        // change. cowbar is the top bar: take the whole top strip of the monitor.
+        // taskbar, which is still visible for a moment at login.
         abd.rc = want;
         SHAppBarMessage(ABM_SETPOS, &mut abd);
         // SETPOS trims it again; the reservation Windows keeps is fine (it only shapes the work
@@ -537,13 +523,12 @@ fn place(hwnd: HWND, mon: Mon, height: i32) -> RECT {
     granted
 }
 
-// ---------------------------------------------------------------------------------------------
-// The native taskbar
+// --------------------------------------------------------------------------------------------- The
+// native taskbar
 // ---------------------------------------------------------------------------------------------
 
 /// Take over the native taskbar, once: remember how it was, switch it to auto-hide so it stops
-/// reserving space, start the watchdog, and (if `hide`) hide its windows. Call it after the first
-/// bar is registered and before it is placed.
+/// reserving space, start the watchdog, and (if `hide`) hide its windows.
 pub fn take_over_taskbar(owner: HWND, hide: bool) {
     if !TAKEN.swap(true, Ordering::SeqCst) {
         unsafe {
@@ -609,7 +594,7 @@ fn hide_now() {
     }
 }
 
-/// Show every taskbar window. Also used by the watchdog, which has no other state.
+/// Show every taskbar window.
 pub fn show_all() {
     for_each_taskbar(|h| unsafe {
         let _ = ShowWindow(h, SW_SHOWNA);
@@ -626,15 +611,15 @@ pub fn set_hide(hide: bool) {
     }
 }
 
-/// Explorer re-shows the taskbar now and then (Start menu, display changes, restarts): call this
-/// a few times a second to keep it hidden.
+/// Explorer re-shows the taskbar now and then (Start menu, display changes, restarts): call this a
+/// few times a second to keep it hidden.
 pub fn keep_hidden() {
     if HIDE.load(Ordering::SeqCst) {
         hide_now();
     }
 }
 
-/// Put the native taskbar back the way we found it. Safe to call repeatedly.
+/// Put the native taskbar back the way we found it.
 pub fn restore_taskbar() {
     // Stop the keep-hidden thread first, or it could hide the taskbar again right after we show it.
     HIDE.store(false, Ordering::SeqCst);
@@ -655,8 +640,8 @@ fn set_state(state: u32) {
     }
 }
 
-/// Spawn a tiny copy of ourselves that waits for us to die and restores the taskbar,
-/// so even a force-kill from Task Manager can't leave it hidden.
+/// Spawn a tiny copy of ourselves that waits for us to die and restores the taskbar, so even a
+/// force-kill from Task Manager can't leave it hidden.
 fn spawn_watchdog(state: u32) {
     use std::os::windows::process::CommandExt;
     if let Ok(exe) = std::env::current_exe() {

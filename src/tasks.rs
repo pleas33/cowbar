@@ -146,8 +146,8 @@ pub fn exe_path(hwnd_raw: isize) -> Option<String> {
     }
 }
 
-/// Apps that keep a single window (launching them again only brings that one forward), and
-/// games, where a second copy is never wanted: no "New window" for these. Lower-case exe names.
+/// Apps that keep a single window (launching them again only brings that one forward), and games,
+/// where a second copy is never wanted: no "New window" for these.
 const ONE_WINDOW_APPS: &[&str] = &[
     "spotify", "discord", "discordptb", "discordcanary", "steam", "steamwebhelper", "obs64",
     "obs32", "slack", "teams", "ms-teams", "whatsapp", "telegram", "signal", "zoom", "skype",
@@ -159,7 +159,7 @@ const ONE_WINDOW_APPS: &[&str] = &[
     "valorant", "valorant-win64-shipping",
 ];
 
-/// What "New window" opens. `Explorer` is a fresh File Explorer window.
+/// What "New window" opens.
 #[derive(Clone, PartialEq, Debug)]
 pub enum NewWindow {
     Explorer,
@@ -167,8 +167,7 @@ pub enum NewWindow {
 }
 
 /// What "New window" runs for an exe, or None where it doesn't make sense (a one-window app, a
-/// game, a Store app with no way to start it again). Pure, for testing; `alias` gives the path
-/// of a Store app's command alias (`%LOCALAPPDATA%\Microsoft\WindowsApps\<name>`) if it exists.
+/// game, a Store app with no way to start it again).
 fn new_window_for(exe: &str, alias: impl Fn(&str) -> Option<String>) -> Option<NewWindow> {
     let lower = exe.to_lowercase();
     let file = lower.rsplit('\\').next().unwrap_or(&lower);
@@ -186,8 +185,8 @@ fn new_window_for(exe: &str, alias: impl Fn(&str) -> Option<String>) -> Option<N
     if stem == "explorer" {
         return Some(NewWindow::Explorer);
     }
-    // Store apps (Notepad, Terminal, ...) can't be run from their install folder; they're
-    // started through their command alias when they have one.
+    // Store apps (Notepad, Terminal, ...) can't be run from their install folder; they're started
+    // through their command alias when they have one.
     if lower.contains("\\windowsapps\\") {
         let name = if stem == "windowsterminal" { "wt.exe" } else { file };
         return alias(name).map(NewWindow::Program);
@@ -443,8 +442,7 @@ pub fn focus(hwnd_raw: isize) {
     }
 }
 
-/// Kill the process that owns this window. Never kills cowbar itself, and windows owned by
-/// explorer.exe (File Explorer, which shares a process with the shell) get a normal close.
+/// Kill the process that owns this window.
 pub fn end_process(hwnd_raw: isize) {
     use windows::Win32::System::Threading::{PROCESS_TERMINATE, TerminateProcess};
     unsafe {
@@ -486,7 +484,6 @@ pub fn is_minimized(hwnd_raw: isize) -> bool {
 }
 
 /// Snapshot of a window's contents, scaled down to at most `max_w` pixels wide.
-/// Minimized windows can't be captured (returns None).
 pub fn capture(hwnd_raw: isize, max_w: usize) -> Option<IconImg> {
     unsafe {
         let hwnd = HWND(hwnd_raw as *mut _);

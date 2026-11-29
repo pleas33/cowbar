@@ -1,12 +1,4 @@
 //! Update check and one-click update.
-//!
-//! At startup and every few hours cowbar asks GitHub for the latest release (an anonymous
-//! request; nothing about the user is sent). A newer version shows an update pill on the bar.
-//! Clicking it, an installed cowbar downloads the new setup, runs it silently (Windows asks for
-//! admin, since cowbar installs for every user) and quits so its files can be replaced; the
-//! setup starts the new version. A portable copy opens the release page instead.
-//!
-//! Web requests go through Windows' own curl.exe, so cowbar needs no HTTP library.
 
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;

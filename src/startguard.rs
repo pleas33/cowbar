@@ -1,15 +1,4 @@
 //! Keeps Windows' own Start menu from staying open while cowbar is taking over the Win key.
-//!
-//! On some Windows builds the shell reacts to the physical Win key even when cowbar's keyboard
-//! hook swallows or masks it, so Start can still pop up. A keyboard hook can't prevent that.
-//! What cowbar can do is notice it straight away: Windows announces every foreground change
-//! (EVENT_SYSTEM_FOREGROUND), and Start / Search come to the foreground as a window owned by
-//! StartMenuExperienceHost.exe or SearchHost.exe. When that happens, and the user did not open
-//! Start on purpose, we dismiss it at once and hand the foreground back.
-//!
-//! "On purpose" means: `block_start` is off, or the Start window appeared without a recent Win
-//! press and without cowbar's menu open (e.g. the user clicked a Search shortcut). Clicking a
-//! Windows notification or a Search button outside those windows is left alone.
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::OnceLock;
 
@@ -25,19 +14,16 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::PWSTR;
 
-/// A Win press this recent (ms) makes a Start window that appears now cowbar's business. Start
-/// can take over 2 s to show when its host was idle (seen on Windows 11 25H2).
+/// A Win press this recent (ms) makes a Start window that appears now cowbar's business.
 const WIN_WINDOW_MS: u64 = 4000;
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
 /// The last ordinary (non-shell) window that had the foreground, to hand it back.
 static LAST_NORMAL: AtomicIsize = AtomicIsize::new(0);
-/// Is cowbar's own menu open? Set by the UI.
+/// Is cowbar's own menu open?
 static MENU_OPEN: AtomicBool = AtomicBool::new(false);
 static STARTED: OnceLock<()> = OnceLock::new();
-/// Process ids already identified as Start / Search hosts. A restarted host gets a new id and is
-/// identified again on first sight; stale ids are harmless (a reused id is a rare false match on
-/// a window that then just gets sent to the back).
+/// Process ids already identified as Start / Search hosts.
 static START_PIDS: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());
 
 /// Turn the guard on or off (follows `block_start`).
@@ -50,8 +36,7 @@ pub fn set_menu_open(open: bool) {
     MENU_OPEN.store(open, Ordering::Relaxed);
 }
 
-/// The Start / Search hosts. Matching the exe name (not window class or title) because the
-/// class is the generic `Windows.UI.Core.CoreWindow` and titles are localized.
+/// The Start / Search hosts.
 fn is_start_host(exe: &str) -> bool {
     let name = exe.rsplit(['\\', '/']).next().unwrap_or(exe);
     name.eq_ignore_ascii_case("StartMenuExperienceHost.exe")
@@ -94,8 +79,8 @@ unsafe extern "system" fn on_foreground(
     if hwnd.0.is_null() {
         return;
     }
-    // The exe lookup is the slow part of this callback, and every millisecond here is a
-    // millisecond Start is visible. Remember the Start/Search host process ids once seen.
+    // The exe lookup is the slow part of this callback, and every millisecond here is a millisecond
+    // Start is visible.
     let mut pid = 0u32;
     unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
     let known_start = pid != 0 && START_PIDS.lock().is_ok_and(|p| p.contains(&pid));
@@ -109,8 +94,8 @@ unsafe extern "system" fn on_foreground(
         p.push(pid);
     }
     if !known_start && !is_start_host(&exe) {
-        // Explorer's desktop and cowbar's own windows (skipped by the hook flag) are not
-        // somewhere to send the user back to; everything else is.
+        // Explorer's desktop and cowbar's own windows (skipped by the hook flag) are not somewhere
+        // to send the user back to; everything else is.
         let name = exe.rsplit('\\').next().unwrap_or("");
         if !name.eq_ignore_ascii_case("explorer.exe") {
             LAST_NORMAL.store(hwnd.0 as isize, Ordering::Relaxed);
@@ -135,11 +120,9 @@ unsafe extern "system" fn on_foreground(
     }
     unsafe {
         // Hide it outright first: nothing is drawn after this, so it's the shortest flash.
-        // (Windows can refuse this for some shell windows; the steps below still apply.)
         let _ = ShowWindowAsync(hwnd, SW_HIDE);
-        // Take the foreground away: Start and Search dismiss themselves the moment they lose
-        // it, which is faster than waiting for them to process a close message. Then send the
-        // close too, in case they ignore the focus change.
+        // Take the foreground away: Start and Search dismiss themselves the moment they lose it,
+        // which is faster than waiting for them to process a close message.
         let back = HWND(LAST_NORMAL.load(Ordering::Relaxed) as *mut _);
         if !back.0.is_null() && IsWindow(Some(back)).as_bool() {
             let _ = SetForegroundWindow(back);
@@ -148,7 +131,7 @@ unsafe extern "system" fn on_foreground(
     }
 }
 
-/// Start watching foreground changes. Safe to call more than once.
+/// Start watching foreground changes.
 pub fn start() {
     if STARTED.set(()).is_err() {
         return;

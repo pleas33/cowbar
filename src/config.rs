@@ -489,8 +489,7 @@ pub fn set_theme(name: &str) -> Result<(), String> {
     std::fs::write(&p, body).map_err(|e| format!("can't write config: {e}"))
 }
 
-/// Set `key = value` inside `[table]` in place (comments and everything else stay). `value` is
-/// written as given, so strings need their quotes. Adds the key, or the table, if missing.
+/// Set `key = value` inside `[table]` in place (comments and everything else stay).
 pub fn set_key(table: &str, key: &str, value: &str) -> Result<(), String> {
     let p = path();
     let text = std::fs::read_to_string(&p).map_err(|e| format!("can't read config: {e}"))?;

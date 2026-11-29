@@ -1,5 +1,5 @@
-﻿//! Volume popup: a slider for the default output, a mute button, a mixer row for every app that
-//! is playing sound (its own slider and mute), and a way into the output list.
+//! Volume popup: a slider for the default output, a mute button, a mixer row for every app that is
+//! playing sound (its own slider and mute), and a way into the output list.
 use eframe::egui::{self, Align2, FontId, Key, Modifiers, Sense, ViewportBuilder, ViewportId};
 
 use crate::appbar::{self, Mon};
@@ -42,7 +42,7 @@ fn height_for(apps: usize) -> f32 {
     MASTER_H + mixer + OUTPUTS_H
 }
 
-/// A slider track: drag or click sets it (0..=100). Returns the new value if it changed.
+/// A slider track: drag or click sets it (0..=100).
 fn slider(
     ui: &mut egui::Ui,
     id: egui::Id,

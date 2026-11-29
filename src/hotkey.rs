@@ -1,24 +1,4 @@
 //! Global hotkeys, via a low-level keyboard hook on its own thread.
-//!   Win+Space        opens the cowbar menu
-//!   Win+1 .. Win+9   focus the Nth app icon on the bar (cowbar's order, not Windows')
-//!   Win+Ctrl+1..9    go to desktop N
-//!   Win+Ctrl+T       new desktop
-//! It can also stop a lone Win tap from opening the Windows Start menu (`block_start`).
-//!
-//! Blocking Start: Windows never sees the Win key unless it's needed. The physical Win press is
-//! swallowed. If another key follows while Win is held (Win+E, Win+Shift+S, ...), a Win press is
-//! replayed to Windows just before that key, so every Windows shortcut still works. A lone tap
-//! is swallowed whole and opens cowbar's menu: Windows saw nothing, so Start can't open. (Masking
-//! the release with a dummy key, the older approach, doesn't fool Windows 11 25H2.) Win+L is
-//! the one shortcut Windows ignores when replayed, so cowbar locks the PC itself.
-//!
-//! Rules that keep this from misbehaving:
-//!  * "Is Win held?" comes from the OS whenever Windows has seen the press. A swallowed press is
-//!    invisible to the OS, so it is tracked here, but only trusted while Win keeps auto-repeating
-//!    (or a cowbar combo key does): a missed release (an elevated window in focus, ...) expires
-//!    after `WIN_STALE_MS` instead of turning the next keys typed into Win shortcuts.
-//!  * The hook callback never injects keys itself. It only decides, and hands any key injection to
-//!    a worker thread, so the callback returns at once and Windows never times the hook out.
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Mutex, OnceLock};
@@ -39,18 +19,16 @@ pub const MAGIC: usize = 0x00C0_FFEE;
 /// Unassigned virtual key pressed between Win-down and Win-up to stop Start from opening.
 const MASK_VK: u16 = 0xE8;
 
-/// Command numbers for the desktop keys: 1..=9 are the digit keys. New desktop is Windows'
-/// own Win+Ctrl+D, which cowbar leaves alone.
-/// Close the desktop being shown (Win+Ctrl+W).
+/// Command numbers for the desktop keys: 1..=9 are the digit keys.
 pub const CMD_CLOSE_DESKTOP: u8 = 11;
 
 const VK_SPACE_: u32 = 0x20;
-/// Longest gap between two key-repeat events of a held Space. Longer means a new press.
+/// Longest gap between two key-repeat events of a held Space.
 const SPACE_REPEAT_MS: u64 = 1200;
 const VK_W_: u32 = 0x57;
 const VK_L_: u32 = 0x4C;
 /// A swallowed Win press with no Win auto-repeat (or cowbar combo key) for this long counts as
-/// released: its release was missed. Windows' longest key-repeat delay is 1 s.
+/// released: its release was missed.
 const WIN_STALE_MS: u64 = 1500;
 
 fn is_win(vk: u32) -> bool {
@@ -58,8 +36,7 @@ fn is_win(vk: u32) -> bool {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Pure decision logic (unit tested below). No Windows calls in here.
-// ---------------------------------------------------------------------------------------------
+// Pure decision logic (unit tested below).
 
 #[derive(Clone, Copy)]
 struct Cfg {
@@ -73,11 +50,10 @@ struct Cfg {
 #[derive(Default)]
 struct State {
     swallowed_space: bool,
-    /// When the swallowed Space went down (ms). A Space that has been "held" far longer than any
-    /// key-repeat gap means its release was lost, so the next press is a new one.
+    /// When the swallowed Space went down (ms).
     space_at: u64,
-    /// A key was swallowed while Win was down, so Windows never saw "another key" and would
-    /// treat the Win release as a lone tap.
+    /// A key was swallowed while Win was down, so Windows never saw "another key" and would treat
+    /// the Win release as a lone tap.
     swallowed_any: bool,
     /// Some other key went down while Win was held, so the Win release is not a lone tap.
     other: bool,
@@ -118,8 +94,8 @@ enum Verdict {
     Swallow,
     /// Inject a mask key press (so Start doesn't open), then let the real Win release through.
     MaskThenPass,
-    /// Swallow this key; inject a press of this Win key, then this key's own press, so Windows
-    /// sees the combo.
+    /// Swallow this key; inject a press of this Win key, then this key's own press, so Windows sees
+    /// the combo.
     ReplayWin(u16),
     /// Swallow this key and lock the PC (Win+L while Windows doesn't know Win is down).
     Lock,
@@ -159,8 +135,8 @@ fn decide(st: &mut State, cfg: Cfg, ev: Ev) -> Decision {
             if fresh_win_press(st, &ev) {
                 *st = State::default();
             }
-            // Windows already knows Win is down (replayed for a combo, or block_start is off):
-            // its auto-repeat is Windows' business too.
+            // Windows already knows Win is down (replayed for a combo, or block_start is off): its
+            // auto-repeat is Windows' business too.
             if !cfg.block_start || ev.win_held {
                 return pass;
             }
@@ -169,25 +145,22 @@ fn decide(st: &mut State, cfg: Cfg, ev: Ev) -> Decision {
             st.win_at = ev.t;
             return swallow;
         }
-        // The release. A lone Win tap is cowbar's menu when it owns the Win key: nothing else
-        // was pressed between the Win press and this release.
+        // The release.
         let lone = cfg.block_start && !st.swallowed_any && !st.other;
         let (swallowed_any, replayed) = (st.swallowed_any, st.replayed);
         *st = State::default();
-        // `ev.win_held` on a release: whether Windows has the key down (the OS key state is
-        // updated after this hook runs).
+        // `ev.win_held` on a release: whether Windows has the key down (the OS key state is updated
+        // after this hook runs).
         let verdict = if replayed {
             // Windows got (or is about to get: the replay may still be queued, and this release
             // then waits behind it) Win + another key: a combo, so the release can't open Start.
-            // Checked before `win_held`, which still says "up" while the replay is queued: this
-            // release must reach Windows or Win stays stuck down.
             Verdict::Pass
         } else if !ev.win_held {
             // Windows never saw this press: the release must not reach it either.
             if cfg.block_start { Verdict::Swallow } else { Verdict::Pass }
         } else if swallowed_any || cfg.block_start {
-            // Windows saw the press with nothing after it (block_start off with a cowbar combo,
-            // or the hook missed the press): mask the release.
+            // Windows saw the press with nothing after it (block_start off with a cowbar combo, or
+            // the hook missed the press): mask the release.
             Verdict::MaskThenPass
         } else {
             Verdict::Pass
@@ -198,7 +171,7 @@ fn decide(st: &mut State, cfg: Cfg, ev: Ev) -> Decision {
     // Any other key, while a swallowed Win press may be held.
     let tracked = st.tracked_win(ev.t);
     if tracked && ev.down && ev.vk == VK_L_ && !ev.ctrl && !ev.shift_or_alt {
-        // Win+L. The lock screen eats the releases, so forget this press now.
+        // Win+L.
         *st = State::default();
         return Decision { verdict: Verdict::Lock, cmd: None };
     }
@@ -313,7 +286,6 @@ fn decide_keys(st: &mut State, cfg: Cfg, ev: Ev) -> Decision {
 
 // ---------------------------------------------------------------------------------------------
 // Windows glue.
-// ---------------------------------------------------------------------------------------------
 
 static WIN_SPACE: AtomicBool = AtomicBool::new(true);
 static BLOCK_START: AtomicBool = AtomicBool::new(false);
@@ -378,7 +350,7 @@ fn start_media_worker() {
                     }
                     VOLUME_EVENT.fetch_add(1, Ordering::SeqCst);
                 }
-                // 0xB0.. -> 1.., so 0 can mean "none".
+                // 0xB0..
                 k => MEDIA_CMD.store((k - 0xAF) as u8, Ordering::SeqCst),
             }
             wake_ui();
@@ -433,7 +405,7 @@ pub fn ms_since_click() -> Option<u64> {
     (t != 0).then(|| now_ms().saturating_sub(t))
 }
 
-/// Low-level mouse hook: only notes when a button goes down. Never blocks or changes input.
+/// Low-level mouse hook: only notes when a button goes down.
 unsafe extern "system" fn mouse_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     // WM_LBUTTONDOWN, WM_RBUTTONDOWN, WM_MBUTTONDOWN, WM_XBUTTONDOWN.
     if code == 0 && matches!(wp.0 as u32, 0x0201 | 0x0204 | 0x0207 | 0x020B) {
@@ -473,14 +445,12 @@ enum Inject {
     Lock,
     /// The dummy mask key, pressed and released (see the swallowed Win press in `proc`).
     Mask,
-    /// A real key event that arrived while earlier injections were still queued: sent in its
-    /// turn, so Windows sees every key in the order it was typed.
+    /// A real key event that arrived while earlier injections were still queued: sent in its turn,
+    /// so Windows sees every key in the order it was typed.
     Key { vk: u16, scan: u16, up: bool, ext: bool },
 }
 static INJECT: OnceLock<Sender<Inject>> = OnceLock::new();
-/// Injections queued but not sent yet. While any are pending, real key events must not pass
-/// straight through: on a fast Win+E, the real E and Win releases would otherwise reach Windows
-/// before the replayed Win press, leaving Win stuck down and Start opening on a later release.
+/// Injections queued but not sent yet.
 static PENDING: AtomicU32 = AtomicU32::new(0);
 static WAKE: OnceLock<Sender<()>> = OnceLock::new();
 
@@ -524,7 +494,7 @@ pub fn now_ms() -> u64 {
     START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64 + 1
 }
 
-/// When the Win key last went down (a fresh press, not key-repeat). 0 if never.
+/// When the Win key last went down (a fresh press, not key-repeat).
 pub fn last_win_down_ms() -> u64 {
     WIN_DOWN_MS.load(Ordering::Relaxed)
 }
@@ -536,10 +506,10 @@ fn debug(msg: &str) {
 }
 
 fn wake_ui() {
-    // Never touch the UI context from the hook callback: if the UI thread is busy (opening the
-    // menu scans the Start Menu), request_repaint can block, the callback overruns Windows'
-    // hook timeout, and Windows silently skips the hook for the events that follow, such as
-    // the Win and Space releases. A helper thread does the waking.
+    // Never touch the UI context from the hook callback: if the UI thread is busy (opening the menu
+    // scans the Start Menu), request_repaint can block, the callback overruns Windows' hook
+    // timeout, and Windows silently skips the hook for the events that follow, such as the Win and
+    // Space releases.
     if let Some(tx) = WAKE.get() {
         let _ = tx.send(());
     }
@@ -584,7 +554,6 @@ fn send_masked_win_up(win_vk: u16) {
 }
 
 /// Win down, then the combo key down, in one SendInput call so nothing lands between them.
-/// Both releases are the user's real ones, which the hook lets through.
 fn send_replay(win: u16, vk: u16, scan: u16, ext: bool) {
     let inputs = [key_input(win, false, true), key_input_scan(vk, scan, false, ext)];
     unsafe {
@@ -592,8 +561,7 @@ fn send_replay(win: u16, vk: u16, scan: u16, ext: bool) {
     }
 }
 
-/// Hand work to the injection thread. False if it's gone, in which case the caller must let the
-/// real key through (or Win would stay stuck down, or the key would vanish).
+/// Hand work to the injection thread.
 fn queue(job: Inject) -> bool {
     PENDING.fetch_add(1, Ordering::SeqCst);
     let ok = INJECT.get().is_some_and(|tx| tx.send(job).is_ok());
@@ -712,12 +680,9 @@ unsafe extern "system" fn proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                     let lone = !ev.down && is_win(ev.vk) && !st.other && !st.swallowed_any;
                     (decide(&mut st, cfg, ev), lone, fresh)
                 };
-                // Explorer can see the physical Win key even when this hook swallows it (seen
-                // right after closing a File Explorer window, when focus falls to Explorer's own
-                // desktop or taskbar): its Start then opens on the release. A dummy key right
-                // after the swallowed press makes that press look like part of a shortcut to
-                // anything watching the raw keyboard, and a shortcut never opens Start. Windows'
-                // own key state never had Win down, so the dummy key means nothing anywhere else.
+                // Explorer can see the physical Win key even when this hook swallows it (seen right
+                // after closing a File Explorer window, when focus falls to Explorer's own desktop
+                // or taskbar): its Start then opens on the release.
                 if fresh && d.verdict == Verdict::Swallow && is_win(ev.vk) {
                     let _ = queue(Inject::Mask);
                 }
@@ -852,9 +817,7 @@ mod tests {
     #[test]
     fn a_fast_win_e_releases_win_even_before_the_replay_lands() {
         // The real E and Win releases reach the hook before the injection thread has sent the
-        // replayed Win press, so the OS still says Win is up. The release must still go to
-        // Windows (queued behind the replay), or Win stays stuck down and a later release
-        // opens Start.
+        // replayed Win press, so the OS still says Win is up.
         let mut st = State::default();
         decide(&mut st, cfg(true), ev(LWIN, true, false, false));
         let e = decide(&mut st, cfg(true), ev(E, true, false, false));
@@ -879,7 +842,7 @@ mod tests {
         let mut st = State::default();
         decide(&mut st, cfg(true), ev(LWIN, true, false, false));
         assert_eq!(decide(&mut st, cfg(true), ev(L, true, false, false)).verdict, Verdict::Lock);
-        // The lock screen ate the releases. Back at the desktop, plain typing is plain typing.
+        // The lock screen ate the releases.
         let d = decide(&mut st, cfg(true), ev(E, true, false, false));
         assert_eq!((d.verdict, d.cmd), (Verdict::Pass, None));
     }
@@ -888,7 +851,7 @@ mod tests {
     fn a_missed_win_release_expires_instead_of_making_typing_into_shortcuts() {
         let mut st = State::default();
         decide(&mut st, cfg(true), at(ev(LWIN, true, false, false), 0));
-        // No auto-repeat, no release: the release was missed. Later typing is just typing.
+        // No auto-repeat, no release: the release was missed.
         let d = decide(&mut st, cfg(true), at(ev(E, true, false, false), WIN_STALE_MS + 1));
         assert_eq!(d.verdict, Verdict::Pass);
         // And the next Win press is a fresh one.
@@ -976,8 +939,8 @@ mod tests {
             decide(&mut st, cfg(false), ev(SPACE, false, true, false)).verdict,
             Verdict::Swallow
         );
-        // Windows never saw a key between Win down and up, so the release must be masked
-        // even though block_start is off.
+        // Windows never saw a key between Win down and up, so the release must be masked even
+        // though block_start is off.
         assert_eq!(
             decide(&mut st, cfg(false), ev(LWIN, false, true, false)).verdict,
             Verdict::MaskThenPass
@@ -989,7 +952,7 @@ mod tests {
         let mut st = State::default();
         let first = decide(&mut st, cfg(true), at(ev(SPACE, true, true, false), 1000));
         assert_eq!(first.cmd, Some(Cmd::Menu));
-        // The Space release never arrived. A new Win+Space a few seconds later is a new press.
+        // The Space release never arrived.
         let again = decide(&mut st, cfg(true), at(ev(SPACE, true, true, false), 6000));
         assert_eq!((again.verdict, again.cmd), (Verdict::Swallow, Some(Cmd::Menu)));
         // But key-repeat (a short gap) is still swallowed without retriggering.
@@ -1085,7 +1048,7 @@ mod tests {
             decide(&mut st, cfg(true), ev(0x32, true, true, false)).cmd,
             Some(Cmd::App(2))
         );
-        // Key-up and Win-up are both missed. Win comes back later and the key is pressed again.
+        // Key-up and Win-up are both missed.
         decide(&mut st, cfg(true), ev(E, true, false, false)); // any key with Win up resets
         assert_eq!(
             decide(&mut st, cfg(true), ev(0x32, true, true, false)).cmd,
@@ -1115,7 +1078,7 @@ mod tests {
 }
 
 /// Press a shortcut on behalf of the user (modifiers down, key, then everything up), marked as
-/// cowbar's own so this hook lets it through. Used by "New tab" on the bar's right-click menu.
+/// cowbar's own so this hook lets it through.
 pub fn send_shortcut(mods: &[u16], key: u16) {
     let mut inputs: Vec<INPUT> = mods.iter().map(|m| key_input(*m, false, false)).collect();
     inputs.push(key_input(key, false, false));

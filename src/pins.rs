@@ -1,10 +1,4 @@
 //! Pinned apps: the same list as Windows' own taskbar pins.
-//!
-//! Windows keeps "Pin to taskbar" as shortcut files in
-//! `%APPDATA%\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar`. Reading that folder
-//! means "Pin to taskbar" anywhere in Windows (a desktop shortcut, the Start menu, File Explorer)
-//! pins the app on cowbar too, and cowbar's own "Pin to bar" writes a shortcut there, so the
-//! two stay one list. Pins show in their own strip at the left of the bar, XP quick-launch style.
 use std::path::{Path, PathBuf};
 
 use windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES;
@@ -20,8 +14,7 @@ pub struct Pin {
     pub lnk: PathBuf,
     /// Shown on hover.
     pub name: String,
-    /// The exe the shortcut points at, lower-cased, if it could be read. Used to light up a pin
-    /// whose app is running, and to know which running app a "Pin to bar" refers to.
+    /// The exe the shortcut points at, lower-cased, if it could be read.
     pub exe: Option<String>,
 }
 
@@ -33,8 +26,8 @@ pub fn folder() -> Option<PathBuf> {
     )
 }
 
-/// The pinned shortcuts, in a stable order (Windows doesn't store its pin order in this folder,
-/// so alphabetical keeps it predictable).
+/// The pinned shortcuts, in a stable order (Windows doesn't store its pin order in this folder, so
+/// alphabetical keeps it predictable).
 pub fn list() -> Vec<Pin> {
     let Some(dir) = folder() else { return Vec::new() };
     let Ok(rd) = std::fs::read_dir(&dir) else { return Vec::new() };
@@ -55,10 +48,7 @@ pub fn list() -> Vec<Pin> {
     out
 }
 
-/// The target of a shortcut, read straight from the .lnk file. Only the parts cowbar needs:
-/// the "local base path" in the LinkInfo block, which is where Explorer keeps the full path for
-/// ordinary shortcuts to programs. Shortcuts to UWP apps or shell folders have none; that's fine
-/// (they just don't light up as running).
+/// The target of a shortcut, read straight from the .lnk file.
 pub fn link_target(lnk: &Path) -> Option<String> {
     let b = std::fs::read(lnk).ok()?;
     let u32_at = |i: usize| -> Option<u32> {
@@ -92,10 +82,7 @@ pub fn link_target(lnk: &Path) -> Option<String> {
     (!s.is_empty()).then_some(s)
 }
 
-/// The pin's icon. First the target exe's own icon, exactly how the bar draws running apps, so a
-/// pinned Chrome looks the same as a running Chrome. Shortcuts with no plain exe target (File
-/// Explorer, Store apps) fall back to the icon the shell shows for the shortcut itself; that call
-/// needs COM on the calling thread, so it's initialised here.
+/// The pin's icon.
 pub fn icon(pin: &Pin) -> Option<IconImg> {
     if let Some(exe) = &pin.exe
         && let Some(img) = crate::tasks::icon_of_exe(exe)
@@ -141,8 +128,8 @@ pub fn unpin(pin: &Pin) {
     let _ = std::fs::remove_file(&pin.lnk);
 }
 
-/// Pin a running program by its exe: writes a shortcut into the pinned folder (the same thing
-/// "Pin to taskbar" does). `name` becomes the shortcut's name.
+/// Pin a running program by its exe: writes a shortcut into the pinned folder (the same thing "Pin
+/// to taskbar" does).
 pub fn pin_exe(exe: &str, name: &str) -> Result<(), String> {
     let dir = folder().ok_or("no APPDATA")?;
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -151,8 +138,8 @@ pub fn pin_exe(exe: &str, name: &str) -> Result<(), String> {
         .map(|c| if r#"\/:*?"<>|"#.contains(c) { '_' } else { c })
         .collect();
     let lnk = dir.join(format!("{}.lnk", safe.trim()));
-    // A tiny PowerShell call is the simplest reliable way to write a .lnk without pulling in
-    // COM shell-link plumbing; it runs once per pin, hidden.
+    // A tiny PowerShell call is the simplest reliable way to write a .lnk without pulling in COM
+    // shell-link plumbing; it runs once per pin, hidden.
     let ps = format!(
         "$s=(New-Object -ComObject WScript.Shell).CreateShortcut('{}');$s.TargetPath='{}';$s.Save()",
         lnk.display().to_string().replace('\'', "''"),
@@ -177,8 +164,8 @@ mod tests {
 
     #[test]
     fn reads_real_pinned_shortcuts_without_crashing() {
-        // Runs against this machine's real pinned folder; only checks the parser doesn't panic
-        // and that a shortcut with a target yields an absolute path.
+        // Runs against this machine's real pinned folder; only checks the parser doesn't panic and
+        // that a shortcut with a target yields an absolute path.
         for p in list() {
             if let Some(t) = &p.exe {
                 assert!(t.contains(':'), "{t}");

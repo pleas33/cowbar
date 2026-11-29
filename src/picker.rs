@@ -18,8 +18,8 @@ pub struct OutputPicker {
     right_px: i32,
     y_px: i32,
     devices: Vec<Device>,
-    /// Filled by a worker thread: listing audio devices can block on a misbehaving driver, so
-    /// the popup opens at once and the list appears when it arrives.
+    /// Filled by a worker thread: listing audio devices can block on a misbehaving driver, so the
+    /// popup opens at once and the list appears when it arrives.
     pending: Option<Arc<Mutex<Option<Vec<Device>>>>>,
     mon: Mon,
     seen_focus: bool,

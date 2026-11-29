@@ -1,4 +1,4 @@
-//! "Start with Windows": a per-user entry under HKCU\...\Run. No admin rights needed.
+//! "Start with Windows": a per-user entry under HKCU\...\Run.
 use std::os::windows::process::CommandExt;
 
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
@@ -88,8 +88,8 @@ pub fn set(on: bool) -> Result<(), String> {
     }
 }
 
-/// Inside a Store package the Run key is private to the package and does nothing; the package's
-/// own startup task is what Windows honors (and what Settings > Apps > Startup shows).
+/// Inside a Store package the Run key is private to the package and does nothing; the package's own
+/// startup task is what Windows honors (and what Settings > Apps > Startup shows).
 fn set_store_task(on: bool) -> Result<(), String> {
     use windows::ApplicationModel::StartupTask;
     let fail = |e: windows::core::Error| format!("could not update the startup task: {}", e.message());

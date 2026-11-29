@@ -1,19 +1,5 @@
 //! Picks a graphics setup that works on this PC, by trying them in order and remembering the one
-//! that did. Some machines hang or crash with a given setup: hybrid-graphics laptops (an Intel or
-//! AMD chip driving the screen plus an NVIDIA card) can freeze when the bar renders on the
-//! NVIDIA card, some drivers break OpenGL, and a PC without a proper driver only has software
-//! rendering. A bar that never draws is worse than a slow one, so:
-//!
-//! 1. DirectX 12 on the low-power GPU (the chip that drives the screen; plenty for a bar)
-//! 2. DirectX 12 on the high-performance GPU
-//! 3. OpenGL
-//! 4. DirectX 12 in software (WARP), which every Windows 10/11 PC has
-//!
-//! Every start is a trial: `graphics.json` says "trying" until the bar has drawn for a few
-//! seconds (`confirm`). If the bar doesn't get there within `STARTUP_LIMIT` (a hang while setting
-//! up the GPU or on the first frames), cowbar moves to the next setup and restarts itself. If it
-//! crashed or was closed while still "trying" (say from "not responding"), the next launch moves
-//! on too. A clean quit counts as working.
+//! that did.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -48,7 +34,7 @@ impl Profile {
 enum Status {
     /// Worked: drew for a while, or quit cleanly.
     Ok,
-    /// This run is still proving itself. Found at the next start = it hung or crashed.
+    /// This run is still proving itself.
     Trying,
     /// The last run gave up on the setup before this one: try this one next.
     Next,
@@ -58,13 +44,12 @@ enum Status {
 struct State {
     profile: usize,
     status: Status,
-    /// The PC's graphics when this was decided (see `fingerprint`). Empty in older files.
+    /// The PC's graphics when this was decided (see `fingerprint`).
     #[serde(default)]
     gpus: String,
 }
 
-/// Which setup to start with, given what happened last time and the graphics now. New graphics
-/// (a driver update, a new card) start over from the best setup: what failed before may work now.
+/// Which setup to start with, given what happened last time and the graphics now.
 fn pick(last: Option<&State>, gpus: &str) -> usize {
     match last {
         None => 0,
@@ -74,9 +59,8 @@ fn pick(last: Option<&State>, gpus: &str) -> usize {
     }
 }
 
-/// The graphics adapters and their driver versions, e.g.
-/// "10de:2560 drv 32.0.15.6094; 8086:a7a0 drv 31.0.101.5186". Changes when a driver is updated
-/// or a card is added or swapped. Software adapters (WARP) are left out.
+/// The graphics adapters and their driver versions, e.g. "10de:2560 drv 32.0.15.6094; 8086:a7a0 drv
+/// 31.0.101.5186".
 fn fingerprint() -> String {
     use windows::Win32::Graphics::Dxgi::{
         CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIDevice, IDXGIFactory1,
@@ -182,7 +166,6 @@ pub fn clean_exit() {
 }
 
 /// The setup failed outright (eframe returned an error): start again with the next one.
-/// Returns false if there's no next one.
 pub fn failed() -> bool {
     let idx = CURRENT.load(Ordering::Relaxed);
     if idx + 1 >= ORDER.len() {
@@ -200,7 +183,6 @@ pub fn confirmed() -> bool {
 }
 
 /// Start a fresh copy that takes over once this one is gone, after a freeze (health.rs).
-/// `next_setup`: also move on to the next graphics setup, in case the graphics are the cause.
 pub fn relaunch(next_setup: bool) {
     CONFIRMED.store(true, Ordering::SeqCst);
     if next_setup {
@@ -218,8 +200,7 @@ fn spawn_successor() {
     }
 }
 
-/// This setup didn't get the bar drawing in time: restart with the next one. After the last one
-/// there is nothing left to switch to, so leave things as they are (the hang report says why).
+/// This setup didn't get the bar drawing in time: restart with the next one.
 fn give_up() {
     if !failed() {
         return;
@@ -231,8 +212,8 @@ fn give_up() {
     }
 }
 
-/// `cowbar --after <pid>`: wait for the copy that restarted us to be gone, and its watchdog to
-/// put the taskbar back, before starting.
+/// `cowbar --after <pid>`: wait for the copy that restarted us to be gone, and its watchdog to put
+/// the taskbar back, before starting.
 pub fn wait_for(pid: u32) {
     use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
@@ -245,7 +226,7 @@ pub fn wait_for(pid: u32) {
     std::thread::sleep(Duration::from_millis(2000));
 }
 
-/// The window options for `profile`. `WGPU_BACKEND` / `WGPU_POWER_PREF` set by hand still win.
+/// The window options for `profile`.
 pub fn native_options(profile: Profile, viewport: eframe::egui::ViewportBuilder) -> eframe::NativeOptions {
     use eframe::egui_wgpu::{WgpuSetup, WgpuSetupCreateNew};
     use eframe::wgpu;
@@ -257,7 +238,7 @@ pub fn native_options(profile: Profile, viewport: eframe::egui::ViewportBuilder)
     o.renderer = eframe::Renderer::Wgpu;
     let mut setup = WgpuSetupCreateNew::without_display_handle();
     // DirectX 12, never Vulkan: on some drivers (seen on an AMD RX 7900 XT) every cowbar window
-    // stays blank white with it. OpenGL is its own setup (the glow renderer).
+    // stays blank white with it.
     setup.instance_descriptor.backends = wgpu::Backends::from_env().unwrap_or(wgpu::Backends::DX12);
     setup.power_preference = wgpu::PowerPreference::from_env().unwrap_or(match profile {
         Profile::HighPower => wgpu::PowerPreference::HighPerformance,

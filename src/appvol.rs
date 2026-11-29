@@ -1,11 +1,6 @@
-//! Volume keys for the music only (`volume.keys_media_only`): the volume keys change the volume
-//! of the app that's playing (Spotify, a browser, ...) in Windows' volume mixer, so the game and
-//! everything else keep theirs. With nothing playing, or an app whose audio can't be found, the
-//! keys change the main Windows volume as before.
-//!
-//! The app comes from the media sessions (`media::VOLUME_APP`, e.g. "Spotify.exe", "Chrome", or a
-//! Store app id like "SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify"); its audio is every audio
-//! session on the default output whose process has that exe name.
+//! Volume keys for the music only (`volume.keys_media_only`): the volume keys change the volume of
+//! the app that's playing (Spotify, a browser, ...) in Windows' volume mixer, so the game and
+//! everything else keep theirs.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -57,7 +52,7 @@ fn exe_stem(pid: u32) -> Option<String> {
     }
 }
 
-/// Every audio session of the app `stem` on the default output. Call on a COM thread.
+/// Every audio session of the app `stem` on the default output.
 fn sessions(stem: &str) -> Vec<ISimpleAudioVolume> {
     all_sessions()
         .into_iter()
@@ -70,7 +65,6 @@ fn sessions(stem: &str) -> Vec<ISimpleAudioVolume> {
 const SYSTEM: &str = "#system";
 
 /// Every live audio session on the default output, with its app's exe stem (or `SYSTEM`).
-/// Call on a COM thread.
 fn all_sessions() -> Vec<(String, ISimpleAudioVolume)> {
     let mut out = Vec::new();
     unsafe {
@@ -104,8 +98,8 @@ fn all_sessions() -> Vec<(String, ISimpleAudioVolume)> {
     out
 }
 
-// ---------------------------------------------------------------------------------------------
-// The mixer: one row per app in the volume pop-up
+// --------------------------------------------------------------------------------------------- The
+// mixer: one row per app in the volume pop-up
 // ---------------------------------------------------------------------------------------------
 
 /// One app in the mixer.
@@ -160,8 +154,8 @@ fn mixer_tx() -> &'static std::sync::mpsc::Sender<MixCmd> {
     })
 }
 
-/// While the pop-up is open, read every app's level twice a second and apply slider changes
-/// (fast drags are coalesced: only the newest value per app is applied).
+/// While the pop-up is open, read every app's level twice a second and apply slider changes (fast
+/// drags are coalesced: only the newest value per app is applied).
 fn mixer_worker(rx: std::sync::mpsc::Receiver<MixCmd>) {
     use std::time::Duration;
     unsafe {
@@ -252,8 +246,7 @@ pub fn toggle_app_mute(key: &str) {
     let _ = mixer_tx().send(MixCmd::Mute(key.to_string()));
 }
 
-/// Apply a volume key to the playing app. Returns (percent, muted, app name) when it did, or
-/// None when the main volume should take the key instead. Call on a COM thread.
+/// Apply a volume key to the playing app.
 pub fn apply_key(vk: u32) -> Option<(u32, bool, String)> {
     if !ON.load(Ordering::Relaxed) {
         return None;

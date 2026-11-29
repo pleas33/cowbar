@@ -1,5 +1,5 @@
-//! Script modules: each `[custom.<name>]` in the config runs a command on an interval
-//! and shows its output as a pill.
+//! Script modules: each `[custom.<name>]` in the config runs a command on an interval and shows its
+//! output as a pill.
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::os::windows::process::CommandExt;

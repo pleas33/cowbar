@@ -1,5 +1,4 @@
-//! Right-click context menus and hover previews. Both are small popup windows under the bar,
-//! because egui can't draw outside the bar's own 36px window.
+//! Right-click context menus and hover previews.
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -30,7 +29,7 @@ pub enum Action {
     EditConfig,
     /// Open the themes panel (stock themes, your own, make / import / share).
     Themes,
-    /// Open the donation page (GitHub Sponsors). cowbar is free.
+    /// Open the donation page (GitHub Sponsors).
     Donate,
     Quit,
 }
@@ -63,8 +62,8 @@ impl ContextMenu {
         (self.x, self.y, self.mon)
     }
 
-    /// Every right-click menu on the bar offers Themes, so it is reachable from anywhere on it,
-    /// and ends with Donate.
+    /// Every right-click menu on the bar offers Themes, so it is reachable from anywhere on it, and
+    /// ends with Donate.
     pub fn open_at(&mut self, x: i32, y: i32, mon: Mon, mut items: Vec<(&'static str, Action)>) {
         if !items.iter().any(|(_, a)| *a == Action::Themes) {
             let at = items
@@ -200,9 +199,7 @@ impl Preview {
         }
     }
 
-    /// Call every frame. `hovered` is (task, x of its icon in physical pixels, its monitor, y of
-    /// the popup's top in physical pixels). Passing None (or simply not hovering) makes the
-    /// popup disappear.
+    /// Call every frame.
     pub fn update(
         &mut self,
         ctx: &egui::Context,

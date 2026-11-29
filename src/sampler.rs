@@ -1,8 +1,4 @@
 //! Slow or blocking system queries, run on their own thread so the UI thread never waits on them.
-//!
-//! The bar redraws from the latest snapshot. If one of these queries stalls (an unresponsive
-//! window, an audio driver that has hung, Explorer busy), only this thread waits: the bar keeps
-//! drawing and keeps answering clicks, and `health` can see the stall.
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -33,9 +29,7 @@ pub struct Sampler {
     poke: Arc<AtomicBool>,
 }
 
-/// Keep icons where they are. Windows lists windows in stacking order, which reshuffles every
-/// time you switch apps; here existing windows keep their slot, closed ones drop out, and new
-/// ones go on the end. Only `focused` is refreshed, so just the highlight moves.
+/// Keep icons where they are.
 pub fn stable_order(prev: &[tasks::Task], fresh: Vec<tasks::Task>) -> Vec<tasks::Task> {
     let mut out: Vec<tasks::Task> = Vec::with_capacity(fresh.len());
     for p in prev {
@@ -68,7 +62,7 @@ impl Sampler {
         }
     }
 
-    /// The newest snapshot. `new_icons` is handed over once and then cleared.
+    /// The newest snapshot.
     pub fn take(&self) -> Snapshot {
         let mut g = self.latest.lock().unwrap_or_else(|e| e.into_inner());
         let out = g.clone();

@@ -1,10 +1,4 @@
 //! Now-playing via Windows' system media transport controls (Spotify, browsers, etc).
-//!
-//! Each bar (one per monitor) shows its own player. By default the main monitor's bar follows
-//! Windows' current media session, and every other bar shows a *different* app that has media
-//! (say, music on the main screen and a YouTube stream on the second), falling back to the
-//! same one when only one app is playing. Clicking a bar's title switches that bar to the next
-//! app; its buttons control the app it shows.
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
@@ -77,7 +71,7 @@ impl Media {
 }
 
 /// The app the volume keys control (see `appvol`): one that is playing, preferring what the main
-/// bar shows, else what the main bar shows even if paused. None = no media app at all.
+/// bar shows, else what the main bar shows even if paused.
 pub static VOLUME_APP: Mutex<Option<String>> = Mutex::new(None);
 
 /// Index into `apps` (app id, playing) of the volume keys' target; `main` is the main bar's.
@@ -128,8 +122,7 @@ fn sessions() -> (Vec<(Session, Now)>, Option<String>) {
     (all, current)
 }
 
-/// Which session (index into `all`) each bar shows. `picked[b]` is the app a user chose for bar
-/// `b` by clicking its title, if it's still around.
+/// Which session (index into `all`) each bar shows.
 fn assign(apps: &[&str], current: Option<&str>, picked: &[Option<&str>], bars: usize) -> Vec<Option<usize>> {
     let find = |id: &str| apps.iter().position(|a| *a == id);
     let mut out: Vec<Option<usize>> = Vec::with_capacity(bars);
@@ -191,8 +184,8 @@ fn worker(
                 }
                 c => {
                     if let Some((s, now)) = shown[bar].and_then(|i| all.get(i)) {
-                        // The state BEFORE the toggle: fast players would otherwise make us
-                        // mistake the new state for the old one.
+                        // The state BEFORE the toggle: fast players would otherwise make us mistake
+                        // the new state for the old one.
                         let before = matches!(c, Cmd::Toggle).then_some(now.playing);
                         let _ = match c {
                             Cmd::Toggle => s.TryTogglePlayPauseAsync().and_then(|o| o.join()),
@@ -201,8 +194,8 @@ fn worker(
                             Cmd::Source => unreachable!(),
                         };
                         if let Some(before) = before {
-                            // Players report the new status late: flip the icon now on every
-                            // bar showing this app, then wait (up to ~2s) for the real state.
+                            // Players report the new status late: flip the icon now on every bar
+                            // showing this app, then wait (up to ~2s) for the real state.
                             if let Ok(mut g) = state.lock() {
                                 for n in g.iter_mut().flatten() {
                                     if n.app == now.app {

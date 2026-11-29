@@ -1,13 +1,6 @@
 //! Windows itself matches the cowbar theme (`bar.match_windows`): other apps' title bars take the
 //! theme's colors, and Windows' accent color and dark/light mode follow the theme too, so File
 //! Explorer, Settings and the rest fit with the bar.
-//!
-//! Only public settings are used: DWM window attributes for the title bars, and the user's
-//! personalization values in the registry. A worker thread looks for new windows once a second;
-//! there are no hooks and nothing runs inside other programs.
-//!
-//! The user's own Windows colors are saved to `%APPDATA%\cowbar\windows-colors.json` the first
-//! time, and put back (`restore`) when the option is turned off or cowbar is uninstalled.
 
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -38,7 +31,7 @@ const ACCENT: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Accent
 /// DWMWA_COLOR_DEFAULT: hand the title bar color back to Windows.
 const COLOR_DEFAULT: u32 = 0xFFFF_FFFF;
 
-/// What Windows should look like for one theme. Colors are COLORREFs (0x00BBGGRR).
+/// What Windows should look like for one theme.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Look {
     caption: u32,
@@ -75,8 +68,7 @@ static WANT: Mutex<Option<Look>> = Mutex::new(None);
 static STYLED: Mutex<Option<HashMap<isize, Look>>> = Mutex::new(None);
 static START: Once = Once::new();
 
-/// Called every frame with the current config and (real, not previewed) theme. Cheap: the worker
-/// thread notices a change on its next pass.
+/// Called every frame with the current config and (real, not previewed) theme.
 pub fn set(on: bool, pal: &Palette) {
     let look = on.then(|| Look::of(pal));
     *WANT.lock().unwrap_or_else(|e| e.into_inner()) = look;
@@ -135,8 +127,8 @@ fn title_bars(want: Option<Look>) {
         }
         next.insert(key, look);
     }
-    // Windows colored before that are now left alone (they turned out to draw their own title
-    // bar, e.g. once restored from minimized): hand their colors back to Windows.
+    // Windows colored before that are now left alone (they turned out to draw their own title bar,
+    // e.g. once restored from minimized): hand their colors back to Windows.
     for key in map.keys().filter(|k| !next.contains_key(k)) {
         let h = HWND(*key as *mut c_void);
         if unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindow(Some(h)) }.as_bool() && skipped(h) {
@@ -146,9 +138,7 @@ fn title_bars(want: Option<Look>) {
     *map = next;
 }
 
-/// Windows whose title bar is left alone. File Explorer draws its tabs over most of the title
-/// bar, so a colored one only shows as a strip above the tabs, and it would flash from plain to
-/// colored a moment after opening; with dark/light mode following the theme it fits as it is.
+/// Windows whose title bar is left alone.
 const SKIP_CLASSES: &[&str] = &["CabinetWClass"];
 
 fn skipped(h: HWND) -> bool {
@@ -159,9 +149,7 @@ fn skipped(h: HWND) -> bool {
 }
 
 /// True if the window draws over its own title bar: tabs or toolbars up there (Notepad, File
-/// Explorer, Terminal, browsers, Settings...). A colored title bar would only show as a strip
-/// above them. Such a window's client area reaches (nearly) to the top of the window, while a
-/// normal one starts below the ~30 px caption.
+/// Explorer, Terminal, browsers, Settings...).
 fn draws_own_title_bar(h: HWND) -> bool {
     use windows::Win32::Foundation::{POINT, RECT};
     use windows::Win32::Graphics::Gdi::ClientToScreen;

@@ -1,8 +1,5 @@
-//! Network and battery: a background thread that pings once a second and reads the link,
-//! Wi-Fi and battery state, and the popup with the details.
-//!
-//! "Interrupted" means pings stop coming back. Two well-known resolvers are pinged (the second
-//! only when the first misses), so one of them having a bad moment doesn't count as a drop.
+//! Network and battery: a background thread that pings once a second and reads the link, Wi-Fi and
+//! battery state, and the popup with the details.
 
 use std::collections::VecDeque;
 use std::ffi::c_void;
@@ -161,8 +158,7 @@ fn route() -> Option<(Link, String, u64, u64, u64)> {
     }
 }
 
-/// (SSID, signal 0-100) of the connected Wi-Fi network. The SSID can be withheld by Windows
-/// when location access is off; the signal is still there.
+/// (SSID, signal 0-100) of the connected Wi-Fi network.
 fn wifi() -> Option<(Option<String>, u32)> {
     unsafe {
         let mut ver = 0u32;
@@ -217,7 +213,7 @@ fn wifi() -> Option<(Option<String>, u32)> {
 fn battery() -> Option<Battery> {
     let mut s = SYSTEM_POWER_STATUS::default();
     unsafe { GetSystemPowerStatus(&mut s).ok()? };
-    // 128: no system battery. 255: unknown.
+    // 128: no system battery.
     if s.BatteryFlag == 128 || s.BatteryFlag == 255 || s.BatteryLifePercent > 100 {
         return None;
     }
@@ -373,8 +369,8 @@ pub fn battery_text(b: &Battery) -> String {
     format!("BAT {:>3}%{mark}", b.pct)
 }
 
-// ---------------------------------------------------------------------------------------------
-// The popup
+// --------------------------------------------------------------------------------------------- The
+// popup
 // ---------------------------------------------------------------------------------------------
 
 const TITLE: &str = "cowbar-network";
