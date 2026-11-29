@@ -630,7 +630,13 @@ impl Cowbar {
 
         // Left: launcher button + open programs (icons only). Desktop pills sit between this
         // area and the clock, so the program list stops short of them.
-        let center_left = rect.center().x - 130.0 - 12.0;
+        // The clock pill's exact size, measured from its text before anything is drawn, so both
+        // sides can keep clear of it: at least the classic 260 px, wider when the date and time
+        // need it (a laptop needed 321 px, and the media title ran under the time).
+        let clock_now = chrono::Local::now();
+        let clock = ClockLayout::measure(ui, cfg, &clock_now);
+        let clock_half = if cfg.clock.enabled { clock.pill_w / 2.0 } else { 130.0 };
+        let center_left = rect.center().x - clock_half - 12.0;
         let (ws_slot, ws_gap) = (26.0_f32, 4.0_f32);
         let ws_w = if cfg.workspaces.enabled {
             (self.desks.count + 1) as f32 * (ws_slot + ws_gap) + 8.0
@@ -838,10 +844,11 @@ impl Cowbar {
         // Right: laid out right-to-left, so the first item added is the rightmost. The last 18 px
         // of the bar belong to the show-desktop strip.
         let strip_w = 18.0_f32;
-        // Never closer than 10 px to the clock (centered, 142 px each side): a long song title
-        // shrinks and scrolls instead of running into it.
+        // The right side starts one pill gap (4 px, like between the other pills) after the
+        // clock's measured edge, and nothing is drawn left of that: a long song title shrinks
+        // and scrolls instead of running into the clock.
         let right_rect = egui::Rect::from_min_max(
-            egui::pos2(rect.center().x + 130.0 + 12.0 + 10.0, inner.min.y),
+            egui::pos2(rect.center().x + clock_half + 4.0, inner.min.y),
             egui::pos2(inner.max.x - strip_w - 2.0, inner.max.y),
         );
         let mut right = ui.new_child(
@@ -1332,26 +1339,23 @@ impl Cowbar {
 
         // Center: date + time pill.
         if cfg.clock.enabled {
-            let now = chrono::Local::now();
-            let center_rect =
-                egui::Rect::from_center_size(rect.center(), egui::vec2(260.0, inner.height()));
+            let center_rect = egui::Rect::from_center_size(
+                rect.center(),
+                egui::vec2(clock.pill_w, inner.height()),
+            );
             let mut center = ui.new_child(
                 UiBuilder::new()
                     .max_rect(center_rect)
-                    .layout(Layout::left_to_right(Align::Center).with_main_justify(true)),
+                    .layout(Layout::left_to_right(Align::Center)),
             );
             let clock = pill(&mut center, pal.surface0, radius, |ui| {
-                if !cfg.clock.date_format.is_empty() {
-                    ui.label(
-                        RichText::new(config::fmt_time(&now, &cfg.clock.date_format))
-                            .color(pal.subtext),
-                    );
+                // Exactly the measured width: date at the left, time at the right.
+                ui.set_width(clock.inner_w);
+                if let Some(date) = &clock.date {
+                    ui.label(RichText::new(date).color(pal.subtext));
+                    ui.add_space(clock.inner_gap);
                 }
-                ui.label(
-                    RichText::new(config::fmt_time(&now, &cfg.clock.time_format))
-                        .color(pal.pink)
-                        .strong(),
-                );
+                ui.label(RichText::new(&clock.time).color(pal.pink).strong());
             });
             if std::env::var_os("COWBAR_DEBUG").is_some() {
                 let line = format!(
@@ -1379,6 +1383,52 @@ fn pill<R>(
         .corner_radius(radius)
         .inner_margin(egui::Margin::symmetric(4, 3))
         .show(ui, add)
+}
+
+/// The clock pill's text and its exact size, worked out from the text before drawing.
+struct ClockLayout {
+    date: Option<String>,
+    time: String,
+    /// Width inside the pill's margins.
+    inner_w: f32,
+    /// The whole pill, margins included.
+    pill_w: f32,
+    /// Space between the date and the time that pushes the time to the right end.
+    inner_gap: f32,
+}
+
+impl ClockLayout {
+    /// The pill's horizontal margins (`pill`: 4 px each side).
+    const MARGINS: f32 = 8.0;
+    /// The clock pill's narrowest width; wider only when the text needs it.
+    const MIN_PILL_W: f32 = 220.0;
+    /// Least room between the date and the time.
+    const MIN_GAP: f32 = 16.0;
+
+    fn measure(ui: &egui::Ui, cfg: &config::Config, now: &chrono::DateTime<chrono::Local>) -> Self {
+        let date = (!cfg.clock.date_format.is_empty())
+            .then(|| config::fmt_time(now, &cfg.clock.date_format));
+        let time = config::fmt_time(now, &cfg.clock.time_format);
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let text_w = |s: &str| {
+            ui.fonts_mut(|f| f.layout_no_wrap(s.to_string(), font.clone(), Color32::WHITE).size().x)
+        };
+        let time_w = text_w(&time);
+        let date_w = date.as_deref().map_or(0.0, text_w);
+        Self::fit(date, time, date_w, time_w, ui.spacing().item_spacing.x)
+    }
+
+    /// The sizes, given the text widths. `spacing`: egui's gap between items in a row.
+    fn fit(date: Option<String>, time: String, date_w: f32, time_w: f32, spacing: f32) -> Self {
+        let needed = match date {
+            Some(_) => date_w + Self::MIN_GAP + time_w,
+            None => time_w,
+        };
+        let inner_w = needed.max(Self::MIN_PILL_W - Self::MARGINS).ceil();
+        // date, [spacing] gap [spacing], time
+        let inner_gap = (inner_w - date_w - time_w - 2.0 * spacing).max(0.0);
+        Self { date, time, inner_w, pill_w: inner_w + Self::MARGINS, inner_gap }
+    }
 }
 
 fn truncate(s: &str, max: usize) -> String {
@@ -1738,4 +1788,35 @@ fn main() -> eframe::Result<()> {
         }
     }
     result
+}
+
+#[cfg(test)]
+mod clock_tests {
+    use super::ClockLayout;
+
+    #[test]
+    fn a_short_clock_keeps_the_classic_width() {
+        let c = ClockLayout::fit(Some("Sat 28 Nov".into()), "08:43 PM".into(), 70.0, 56.0, 4.0);
+        assert_eq!(c.pill_w, ClockLayout::MIN_PILL_W);
+        // The gap pushes the time to the right end: date + gap + time + spacing fills it.
+        assert!((70.0 + 4.0 + c.inner_gap + 4.0 + 56.0 - c.inner_w).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_wide_clock_gets_exactly_the_room_it_needs() {
+        // The laptop that showed the overlap: the text needed more than 260 px.
+        let c = ClockLayout::fit(Some("Saturday 28 November".into()), "08:43:12 PM".into(), 190.0, 100.0, 4.0);
+        assert_eq!(c.inner_w, 190.0 + ClockLayout::MIN_GAP + 100.0);
+        assert_eq!(c.pill_w, c.inner_w + ClockLayout::MARGINS);
+        assert!(c.inner_gap >= ClockLayout::MIN_GAP - 8.0);
+    }
+
+    #[test]
+    fn the_width_depends_only_on_the_text() {
+        // No feedback from the last frame: measuring twice gives the same answer.
+        let a = ClockLayout::fit(None, "08:43 PM".into(), 0.0, 300.0, 4.0);
+        let b = ClockLayout::fit(None, "08:43 PM".into(), 0.0, 300.0, 4.0);
+        assert_eq!(a.pill_w, b.pill_w);
+        assert_eq!(a.pill_w, 308.0);
+    }
 }
