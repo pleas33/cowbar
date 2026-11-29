@@ -16,7 +16,17 @@ modules.
   Windows' *Pin to taskbar*, so pinning anywhere in Windows pins on cowbar too; right-click a
   running app for *Pin to bar*, or a pin for *Unpin from bar*
 - **Open programs** as icons that keep their place: click to focus (again to minimize),
-  right-click for *Switch to / Pin to bar / Close window / End process*, hover for a live preview
+  right-click for *Switch to / New tab / New window / Pin to bar / Close window / End process*
+  (New tab and New window only where the app supports them), hover for a live preview
+- **Calendar and reminders**: click the date for a month calendar. Add reminders (once, daily,
+  weekly, monthly, yearly); they pop up under the bar on time with *dismiss* and *snooze*, and
+  wait while a full-screen game is in front. Kept in `%APPDATA%\cowbar\reminders.toml`
+- **Your phone's calendar**: put a Google or iCloud calendar link in `[calendar] links` and its
+  events show in the calendar (Google: calendar settings → *Secret address in iCal format*;
+  iPhone: Calendar → (i) → *Public Calendar* → *Share Link*)
+- **Seconds on the clock**: click the time to show or hide them (`[clock] seconds`)
+- **No Windows Start menu**: a Win tap opens cowbar's menu instead, and every Win shortcut
+  (Win+E, Win+Shift+S, ...) still works. Nothing else to install
 - **Now playing** (Spotify, browsers, anything with Windows media controls) with prev / play / next,
   and an arrow to pick the audio output device; the `VOL` pill opens the same picker
 - **Tray icons** in a drop-down box on the bar. cowbar hosts the notification area itself, so icons
