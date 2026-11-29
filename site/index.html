@@ -51,6 +51,12 @@
   .new { margin: 26px 0 0; background: var(--panel); border: 1px solid var(--line); border-left: 3px solid var(--accent);
          border-radius: 8px; padding: 14px 18px; }
   .new h2 { font: 600 14px var(--mono); margin: 0 0 8px; color: var(--accent); }
+  .new details + details { margin-top: 6px; }
+  .new summary { font: 600 14px var(--mono); color: var(--accent); cursor: pointer; list-style: none; }
+  .new summary::-webkit-details-marker { display: none; }
+  .new summary::before { content: "\25B8  "; color: var(--dim); }
+  .new details[open] summary::before { content: "\25BE  "; }
+  .new details[open] summary { margin-bottom: 6px; }
   .new ul { margin: 0; padding-left: 18px; color: var(--dim); font-size: 14px; }
   .new li { margin: 3px 0; }
   .new li b { color: var(--text); font-weight: 600; }
@@ -103,21 +109,23 @@
       <a class="btn primary" href="https://github.com/sponsors/pleas33">♥ donate</a>
     </section>
     <section class="new" aria-label="What's new in cowbar">
-      <h2>new in cowbar 2.5</h2>
+      <details><summary>new in cowbar 2.5</summary>
       <ul>
         <li><b>A calendar with reminders</b>: click the date on the bar for a month view. Add reminders (once, daily, weekly, monthly, yearly) and cowbar pops them up on time, with snooze. Never over a full-screen game.</li>
         <li><b>Your phone's calendar on the bar</b>: right-click the clock, paste a Google or iPhone calendar link (step-by-step help included) and its events show up in cowbar's calendar, each calendar in its own color.</li>
         <li><b>Seconds on the clock</b>: click the time to show or hide them.</li>
         <li><b>New in 2.5.1: a linked calendars page</b>: right-click the clock (or the bar → <kbd>Calendars...</kbd>) to add, refresh or remove calendars, see how many events each one has, and get a plain explanation if a link won't load. The calendar pop-up stays clean.</li>
       </ul>
-      <h2>new in cowbar 2.4</h2>
+      </details>
+      <details><summary>new in cowbar 2.4</summary>
       <ul>
         <li><b>One program, lighter</b>: cowbar keeps the Windows Start menu away by itself now, so it no longer installs Open-Shell (and removes the copy older versions installed).</li>
         <li><b>A tidier clock</b>: it's only as wide as its text, and the media player never runs underneath it.</li>
         <li><b>New tab and New window</b> on every app icon's right-click menu, wherever the app supports them (File Explorer, browsers, Notepad, Terminal, editors...).</li>
         <li><b>Cleaner title bars</b>: apps that draw their own (Notepad, Explorer, browsers) are left alone, so no more colored strip above their tabs.</li>
       </ul>
-      <h2>new in cowbar 2.3</h2>
+      </details>
+      <details><summary>new in cowbar 2.3</summary>
       <ul>
         <li><b>A volume mixer on the bar</b>: click the volume pill for a slider and mute for every app playing sound. Turn Spotify down without touching your game.</li>
         <li><b>Your volume knob controls the music</b>: the volume keys change only what's playing (Spotify, a browser...), so your game stays as loud as it was.</li>
@@ -125,7 +133,8 @@
         <li><b>Works on more PCs</b>: cowbar tests its graphics on your machine and picks a setup that works, from gaming laptops to PCs without a graphics driver.</li>
         <li><b>Never stuck without a taskbar</b>: if cowbar ever freezes, it restarts itself in seconds.</li>
       </ul>
-      <h2>new in cowbar 2.0</h2>
+      </details>
+      <details><summary>new in cowbar 2.0</summary>
       <ul>
         <li><b>Tray icons</b> in a drop-down box on the bar, updating the instant an app changes them.</li>
         <li><b>Network pill</b>: connection, Wi-Fi signal and live ping. It turns yellow when the line is shaky and red when it drops, with a log of every drop.</li>
@@ -136,6 +145,7 @@
         <li><b>Every theme below comes built in</b>: right-click the bar → <kbd>Themes...</kbd>.</li>
         <li>Themes can set shape and motion too, with a new <kbd>[style]</kbd> section: corner radius, border, animation speed.</li>
       </ul>
+      </details>
     </section>
     <div class="how">
       <div><b>install a theme</b><p>Download it and double-click the file, or drop it onto the bar. cowbar switches to it right away.</p></div>
