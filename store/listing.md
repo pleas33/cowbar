@@ -50,5 +50,12 @@ cowbar is a desktop app that replaces the Windows taskbar. It needs full trust t
 as an app bar, read the open windows and tray icons, control virtual desktops, and listen for
 its global keyboard shortcuts (Win+Space, Win+1..9).
 
+## Restricted capability justification (unvirtualizedResources)
+cowbar can make Windows match its color theme: when the user turns this on (bar.match_windows,
+on by default, off with one setting), it sets the Windows accent color and light/dark mode in the
+user's personalization settings, and puts the user's own settings back when it's turned off.
+These writes must reach the real HKCU registry, not a per-package copy, or they have no effect.
+cowbar also keeps its settings in %APPDATA%\cowbar, shared with the version from its website.
+
 ## Pricing
 Free (Partner Center → Pricing and availability → Base price: Free; no trial).
