@@ -1400,8 +1400,8 @@ struct ClockLayout {
 impl ClockLayout {
     /// The pill's horizontal margins (`pill`: 4 px each side).
     const MARGINS: f32 = 8.0;
-    /// The classic clock width; wider only when the text needs it.
-    const MIN_PILL_W: f32 = 260.0;
+    /// The clock pill's narrowest width; wider only when the text needs it.
+    const MIN_PILL_W: f32 = 220.0;
     /// Least room between the date and the time.
     const MIN_GAP: f32 = 16.0;
 
@@ -1797,7 +1797,7 @@ mod clock_tests {
     #[test]
     fn a_short_clock_keeps_the_classic_width() {
         let c = ClockLayout::fit(Some("Sat 28 Nov".into()), "08:43 PM".into(), 70.0, 56.0, 4.0);
-        assert_eq!(c.pill_w, 260.0);
+        assert_eq!(c.pill_w, ClockLayout::MIN_PILL_W);
         // The gap pushes the time to the right end: date + gap + time + spacing fills it.
         assert!((70.0 + 4.0 + c.inner_gap + 4.0 + 56.0 - c.inner_w).abs() < 0.01);
     }
