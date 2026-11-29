@@ -60,7 +60,7 @@ pub fn newer(latest: &str, current: &str) -> bool {
     a > b
 }
 
-fn curl(args: &[&str]) -> Option<Vec<u8>> {
+pub(crate) fn curl(args: &[&str]) -> Option<Vec<u8>> {
     let out = std::process::Command::new("curl.exe")
         .args(["-sSL", "--fail", "--max-time", "60", "-A", "cowbar-updater"])
         .args(args)

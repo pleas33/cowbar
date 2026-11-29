@@ -50,6 +50,7 @@ keys = true                    # Win+1..9 = focus the Nth icon on the bar
 enabled = true
 date_format = "%a %d %b"       # chrono/strftime codes; "" hides the date
 time_format = "%I:%M %p"       # use "%H:%M" for 24 hour
+seconds = false                # show seconds (or click the time on the bar)
 
 [media]                        # now playing + controls
 enabled = true
@@ -78,6 +79,11 @@ enabled = true
 
 [update]
 check = true                   # look for new versions (an update pill appears on the bar)
+
+[calendar]                     # click the clock: a calendar with your reminders
+# Show events from other calendars: paste their private iCal link (Google: calendar settings ->
+# "Secret address in iCal format"; iPhone: Calendar -> (i) -> Public Calendar -> Share Link).
+links = []
 
 
 # Script modules: show the output of any command as a pill. Copy, uncomment, edit.
@@ -123,6 +129,7 @@ pub struct Config {
     pub battery: Toggle,
     pub osd: Toggle,
     pub update: Update,
+    pub calendar: CalendarCfg,
     pub colors: Colors,
     pub custom: BTreeMap<String, Custom>,
 }
@@ -186,6 +193,8 @@ pub struct Clock {
     pub enabled: bool,
     pub date_format: String,
     pub time_format: String,
+    /// Show seconds (click the time on the bar to switch).
+    pub seconds: bool,
 }
 
 #[derive(Deserialize, Clone)]
@@ -283,6 +292,7 @@ impl Default for Config {
             battery: Toggle { enabled: true },
             osd: Toggle { enabled: true },
             update: Update { check: true },
+            calendar: CalendarCfg::default(),
             colors: Colors::default(),
             custom: BTreeMap::new(),
         }
@@ -327,6 +337,7 @@ impl Default for Clock {
             enabled: true,
             date_format: "%a %d %b".into(),
             time_format: "%I:%M %p".into(),
+            seconds: false,
         }
     }
 }
@@ -578,5 +589,37 @@ impl Default for VolumeCfg {
             enabled: true,
             keys_media_only: true,
         }
+    }
+}
+
+#[derive(Deserialize, Clone, Default)]
+#[serde(default, deny_unknown_fields)]
+pub struct CalendarCfg {
+    /// iCal links (https:// or webcal://) whose events show in the calendar pop-up.
+    pub links: Vec<String>,
+}
+
+/// `fmt` with seconds after the minutes ("%I:%M %p" -> "%I:%M:%S %p"), if it has none yet.
+pub fn with_seconds(fmt: &str) -> String {
+    if fmt.contains("%S") || fmt.contains("%T") || fmt.contains("%X") {
+        return fmt.to_string();
+    }
+    if fmt.contains("%R") {
+        return fmt.replacen("%R", "%T", 1);
+    }
+    match fmt.find("%M") {
+        Some(i) => format!("{}:%S{}", &fmt[..i + 2], &fmt[i + 2..]),
+        None => format!("{fmt}:%S"),
+    }
+}
+
+#[cfg(test)]
+mod seconds_tests {
+    #[test]
+    fn seconds_go_right_after_the_minutes() {
+        assert_eq!(super::with_seconds("%I:%M %p"), "%I:%M:%S %p");
+        assert_eq!(super::with_seconds("%H:%M"), "%H:%M:%S");
+        assert_eq!(super::with_seconds("%H:%M:%S"), "%H:%M:%S");
+        assert_eq!(super::with_seconds("%R"), "%T");
     }
 }

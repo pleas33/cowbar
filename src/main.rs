@@ -3,6 +3,7 @@
 mod appbar;
 mod appvol;
 mod audio;
+mod calendar;
 mod config;
 mod fullscreen;
 mod gfx;
@@ -15,6 +16,7 @@ mod osd;
 mod picker;
 mod pins;
 mod popup;
+mod reminders;
 mod sampler;
 mod scripts;
 mod startup;
@@ -86,6 +88,11 @@ struct Cowbar {
     tray_pop: tray::TrayPopup,
     net: net::Net,
     net_pop: net::NetPopup,
+    reminders: reminders::Reminders,
+    calendar: calendar::CalendarPopup,
+    alert: calendar::AlertPopup,
+    /// Seconds switched on the bar, until config.toml (written at the same time) says so too.
+    clock_seconds: Option<bool>,
     osd: osd::Osd,
     updater: update::Updater,
     osd_seen: u64,
@@ -275,6 +282,10 @@ impl Cowbar {
             },
             net: net::Net::start(cc.egui_ctx.clone()),
             net_pop: net::NetPopup::default(),
+            reminders: reminders::Reminders::start(),
+            calendar: calendar::CalendarPopup::default(),
+            alert: calendar::AlertPopup::default(),
+            clock_seconds: None,
             osd: osd::Osd::default(),
             updater,
             osd_seen: 0,
@@ -625,7 +636,11 @@ impl Cowbar {
 
         // Left: launcher button + open programs (icons only).
         let clock_now = chrono::Local::now();
-        let clock = ClockLayout::measure(ui, cfg, &clock_now);
+        let seconds = self.clock_seconds.unwrap_or(cfg.clock.seconds);
+        if self.clock_seconds == Some(cfg.clock.seconds) {
+            self.clock_seconds = None;
+        }
+        let clock = ClockLayout::measure(ui, cfg, &clock_now, seconds);
         let clock_half = if cfg.clock.enabled { clock.pill_w / 2.0 } else { 130.0 };
         let center_left = rect.center().x - clock_half - 12.0;
         let (ws_slot, ws_gap) = (26.0_f32, 4.0_f32);
@@ -1343,8 +1358,38 @@ impl Cowbar {
                     ui.label(RichText::new(date).color(pal.subtext));
                     ui.add_space(clock.inner_gap);
                 }
-                ui.label(RichText::new(&clock.time).color(pal.pink).strong());
+                ui.label(RichText::new(&clock.time).color(pal.pink).strong()).rect
             });
+            let time_rect = clock.inner;
+            // Click the time: seconds on/off. Click the date (or the rest): the calendar.
+            let cr = clock
+                .response
+                .interact(egui::Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            if cr.clicked() {
+                let on_time = cr
+                    .interact_pointer_pos()
+                    .is_some_and(|p| p.x >= time_rect.left() - 4.0);
+                if on_time {
+                    let on = !seconds;
+                    self.clock_seconds = Some(on);
+                    let _ = config::set_key("clock", "seconds", if on { "true" } else { "false" });
+                } else {
+                    self.calendar.toggle_at(to_px(cr.rect.center().x), popup_y, mon);
+                }
+            }
+            // Something still to come today: a small dot on the clock.
+            let today = clock_now.date_naive();
+            let later = self.reminders.on(today).iter().any(|it| {
+                it.time.is_none_or(|t| t > clock_now.time())
+            });
+            if later {
+                ui.painter().circle_filled(
+                    egui::pos2(cr.rect.right() - 4.0, cr.rect.top() + 4.0),
+                    2.5,
+                    pal.accent,
+                );
+            }
             if std::env::var_os("COWBAR_DEBUG").is_some() {
                 let line = format!(
                     "ppp={ppp} ui_rect={:?} clock_pill={:?}",
@@ -1393,10 +1438,11 @@ impl ClockLayout {
     /// Least room between the date and the time.
     const MIN_GAP: f32 = 16.0;
 
-    fn measure(ui: &egui::Ui, cfg: &config::Config, now: &chrono::DateTime<chrono::Local>) -> Self {
+    fn measure(ui: &egui::Ui, cfg: &config::Config, now: &chrono::DateTime<chrono::Local>, seconds: bool) -> Self {
         let date = (!cfg.clock.date_format.is_empty())
             .then(|| config::fmt_time(now, &cfg.clock.date_format));
-        let time = config::fmt_time(now, &cfg.clock.time_format);
+        let fmt = if seconds { config::with_seconds(&cfg.clock.time_format) } else { cfg.clock.time_format.clone() };
+        let time = config::fmt_time(now, &fmt);
         let font = egui::TextStyle::Body.resolve(ui.style());
         let text_w = |s: &str| {
             ui.fonts_mut(|f| f.layout_no_wrap(s.to_string(), font.clone(), Color32::WHITE).size().x)
@@ -1604,6 +1650,21 @@ impl eframe::App for Cowbar {
         self.osd_frame(&ctx, &pal);
         let ns = self.net.get();
         self.net_pop.show(&ctx, &pal, &ns);
+
+        // Calendar and reminders.
+        self.reminders.refresh();
+        self.reminders.set_links(&self.loaded.cfg.calendar.links);
+        self.calendar.show(&ctx, &pal, &mut self.reminders);
+        {
+            let mon = self.mons[0];
+            let y = mon.top + self.bar_h_px(mon) + (8.0 * mon.scale) as i32;
+            // Not over a full-screen game: it waits until the game is left.
+            let hold = fullscreen::any_lowered();
+            self.alert.show(&ctx, &pal, &mut self.reminders, mon, y, hold);
+            if self.alert.active() {
+                ctx.request_repaint_after(Duration::from_millis(250));
+            }
+        }
 
         // Volume popup.
         if let Some(volpop::Action::Outputs(x, y, m)) =

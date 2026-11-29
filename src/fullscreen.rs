@@ -392,3 +392,8 @@ mod tests {
         assert!(!is_fullscreen(&M1(), &[]));
     }
 }
+
+/// Is any bar lowered behind a full-screen app right now (a game, an F11 video)?
+pub fn any_lowered() -> bool {
+    LOWERED.lock().map(|v| !v.is_empty()).unwrap_or(false)
+}
