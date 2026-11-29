@@ -23,6 +23,7 @@ const MASK_VK: u16 = 0xE8;
 pub const CMD_CLOSE_DESKTOP: u8 = 11;
 
 const VK_SPACE_: u32 = 0x20;
+const VK_X_: u32 = 0x58;
 /// Longest gap between two key-repeat events of a held Space.
 const SPACE_REPEAT_MS: u64 = 1200;
 const VK_W_: u32 = 0x57;
@@ -40,6 +41,7 @@ fn is_win(vk: u32) -> bool {
 
 #[derive(Clone, Copy)]
 struct Cfg {
+    win_x: bool,
     win_space: bool,
     block_start: bool,
     app_keys: bool,
@@ -50,6 +52,8 @@ struct Cfg {
 #[derive(Default)]
 struct State {
     swallowed_space: bool,
+    /// Win+X went to cowbar: its release (and auto-repeat) are swallowed too.
+    swallowed_x: bool,
     /// When the swallowed Space went down (ms).
     space_at: u64,
     /// A key was swallowed while Win was down, so Windows never saw "another key" and would treat
@@ -104,6 +108,8 @@ enum Verdict {
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Cmd {
     Menu,
+    /// cowbar's Win+X menu.
+    WinX,
     App(u8),
     Desktop(u8),
 }
@@ -213,6 +219,10 @@ fn decide_keys(st: &mut State, cfg: Cfg, ev: Ev) -> Decision {
             st.swallowed_space = false;
             return swallow;
         }
+        if ev.vk == VK_X_ && st.swallowed_x {
+            st.swallowed_x = false;
+            return swallow;
+        }
         if let Some(n) = n {
             let bit = 1u16 << n;
             if st.app_bits & bit != 0 {
@@ -231,6 +241,15 @@ fn decide_keys(st: &mut State, cfg: Cfg, ev: Ev) -> Decision {
         // Win is not down, so anything remembered about a swallowed key is stale.
         *st = State::default();
         return pass;
+    }
+
+    if ev.vk == VK_X_ && cfg.win_x && !ev.ctrl && !ev.shift_or_alt {
+        st.swallowed_any = true;
+        if st.swallowed_x {
+            return swallow; // auto-repeat while held
+        }
+        st.swallowed_x = true;
+        return Decision { verdict: Verdict::Swallow, cmd: Some(Cmd::WinX) };
     }
 
     if ev.vk == VK_SPACE_ {
@@ -288,6 +307,19 @@ fn decide_keys(st: &mut State, cfg: Cfg, ev: Ev) -> Decision {
 // Windows glue.
 
 static WIN_SPACE: AtomicBool = AtomicBool::new(true);
+static WIN_X: AtomicBool = AtomicBool::new(true);
+/// Win+X was pressed: the UI opens cowbar's Win+X menu.
+static WINX_REQUEST: AtomicBool = AtomicBool::new(false);
+
+/// Turn cowbar's Win+X menu on or off (off = Windows' own).
+pub fn set_win_x(on: bool) {
+    WIN_X.store(on, Ordering::SeqCst);
+}
+
+/// Was Win+X pressed since the last call?
+pub fn take_win_x() -> bool {
+    WINX_REQUEST.swap(false, Ordering::SeqCst)
+}
 static BLOCK_START: AtomicBool = AtomicBool::new(false);
 static APP_KEYS: AtomicBool = AtomicBool::new(true);
 static DESKTOP_KEYS: AtomicBool = AtomicBool::new(true);
@@ -424,6 +456,7 @@ static DESK_CMD: AtomicU8 = AtomicU8::new(0);
 
 static STATE: Mutex<State> = Mutex::new(State {
     swallowed_space: false,
+    swallowed_x: false,
     space_at: 0,
     swallowed_any: false,
     other: false,
@@ -638,6 +671,7 @@ pub fn start(ctx: eframe::egui::Context) {
 fn dispatch(c: Cmd) {
     match c {
         Cmd::Menu => REQUEST.store(true, Ordering::SeqCst),
+        Cmd::WinX => WINX_REQUEST.store(true, Ordering::SeqCst),
         Cmd::App(n) => APP_CMD.store(n, Ordering::SeqCst),
         Cmd::Desktop(n) => DESK_CMD.store(n, Ordering::SeqCst),
     }
@@ -658,6 +692,7 @@ unsafe extern "system" fn proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             if down || up {
                 let cfg = Cfg {
                     win_space: WIN_SPACE.load(Ordering::Relaxed),
+                    win_x: WIN_X.load(Ordering::Relaxed),
                     block_start: BLOCK_START.load(Ordering::Relaxed),
                     app_keys: APP_KEYS.load(Ordering::Relaxed),
                     desktop_keys: DESKTOP_KEYS.load(Ordering::Relaxed),
@@ -757,6 +792,7 @@ mod tests {
     fn cfg(block_start: bool) -> Cfg {
         Cfg {
             win_space: true,
+            win_x: false,
             block_start,
             app_keys: true,
             desktop_keys: true,
@@ -812,6 +848,20 @@ mod tests {
         assert_eq!(decide(&mut st, cfg(true), ev(E, false, true, false)).verdict, Verdict::Pass);
         let up = decide(&mut st, cfg(true), ev(LWIN, false, true, false));
         assert_eq!((up.verdict, up.cmd), (Verdict::Pass, None));
+    }
+
+    #[test]
+    fn win_x_opens_cowbars_menu_and_windows_never_sees_it() {
+        let mut on = cfg(true);
+        on.win_x = true;
+        let mut st = State::default();
+        decide(&mut st, on, ev(LWIN, true, false, false));
+        let x = decide(&mut st, on, ev(0x58, true, false, false));
+        assert_eq!((x.verdict, x.cmd), (Verdict::Swallow, Some(Cmd::WinX)));
+        assert_eq!(decide(&mut st, on, ev(0x58, false, false, false)).verdict, Verdict::Swallow);
+        // Not a lone tap: neither Start nor cowbar's main menu.
+        let up = decide(&mut st, on, ev(LWIN, false, false, false));
+        assert_eq!((up.verdict, up.cmd), (Verdict::Swallow, None));
     }
 
     #[test]
@@ -1061,6 +1111,7 @@ mod tests {
         let mut st = State::default();
         let off = Cfg {
             win_space: false,
+            win_x: false,
             block_start: false,
             app_keys: false,
             desktop_keys: false,

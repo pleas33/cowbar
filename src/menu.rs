@@ -18,6 +18,10 @@ enum Kind {
     Open(&'static str),
     /// A classic Control Panel item (main.cpl, powercfg.cpl, ...).
     Control(&'static str),
+    /// The typed words asked in an AI chat (Google AI Mode, ChatGPT, ...) in the browser.
+    Ai(String),
+    /// A web search for the typed words, in the default browser.
+    Web(String),
     /// A built-in program started with `start`: shells with no Start Menu .lnk to find (Windows
     /// Terminal is a Store app).
     Exe(&'static str),
@@ -685,6 +689,19 @@ fn launch(kind: &Kind) {
         Kind::Open(target) => run("cmd.exe", &["/c", "start", "", target]),
         Kind::Control(arg) => run("control.exe", &[arg]),
         Kind::Exe(exe) => run("cmd.exe", &["/c", "start", "", exe]),
+        Kind::Ai(q) => {
+            crate::browser::open_url(&ai_url(&ai_engine(), q));
+        }
+        Kind::Web(q) => {
+            let engine = web_engine();
+            // "Your browser": its own engine, if it's a browser cowbar knows how to ask.
+            if (engine == "browser" || engine.is_empty()) && crate::browser::search(q) {
+                return;
+            }
+            if let Some(url) = web_url(&engine, q) {
+                crate::browser::open_url(&url);
+            }
+        }
     }
 }
 
@@ -881,9 +898,25 @@ impl Menu {
             // Empty query: pinned items first, then every app.
             let searching = !self.query.trim().is_empty();
             let mut pinned_n = 0;
+            let engine = web_engine();
+            let web_on = engine_name(&engine).is_some();
             let hits: Vec<usize> = if searching {
-                let mut h = search(&self.entries, &self.pins, &self.query);
-                h.truncate(80);
+                // "?words" is always a web search; otherwise the web row comes after the matches
+                // (and is the one picked when nothing on the PC matches).
+                let forced = self.query.trim_start().starts_with('?');
+                let mut h = if forced {
+                    Vec::new()
+                } else {
+                    let mut h = search(&self.entries, &self.pins, &self.query);
+                    h.truncate(80);
+                    h
+                };
+                if web_on && !web_query(&self.query).is_empty() {
+                    h.push(WEB_ROW);
+                }
+                if ai_on() && !web_query(&self.query).is_empty() {
+                    h.push(AI_ROW);
+                }
                 h
             } else {
                 let mut h: Vec<usize> = self
@@ -934,13 +967,21 @@ impl Menu {
             }
             if ui.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::P))
                 && let Some(i) = self.sel.and_then(|s| hits.get(s)) {
-                    toggle_pin = Some(self.entries[*i].id.clone());
+                    if *i < AI_ROW {
+                        toggle_pin = Some(self.entries[*i].id.clone());
+                    }
                 }
             // Enter launches the highlighted entry, and closes the menu either way: with nothing
             // highlighted it is just a way out.
             if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
                 if let Some(i) = self.sel.and_then(|s| hits.get(s)) {
-                    to_launch = Some(self.entries[*i].kind.clone());
+                    to_launch = Some(if *i == AI_ROW {
+                        Kind::Ai(web_query(&self.query).to_string())
+                    } else if *i == WEB_ROW {
+                        Kind::Web(web_query(&self.query).to_string())
+                    } else {
+                        self.entries[*i].kind.clone()
+                    });
                 }
                 dbg_close("enter");
                 close = true;
@@ -958,7 +999,7 @@ impl Menu {
             let te = egui::TextEdit::singleline(&mut self.query)
                 .background_color(field_bg)
                 .text_color(typed)
-                .hint_text(egui::RichText::new("search apps and settings...").color(pal.subtext))
+                .hint_text(egui::RichText::new(if web_on { "search apps, settings or the web..." } else { "search apps and settings..." }).color(pal.subtext))
                 .desired_width(ui.available_width() - close_w - 6.0)
                 .margin(egui::Margin::symmetric(8, 6));
             let r = ui.add(te);
@@ -1019,6 +1060,39 @@ impl Menu {
                         if !searching && pinned_n > 0 && (row == 0 || row == pinned_n) {
                             let text = if row == 0 { "pinned" } else { "apps" };
                             ui.label(egui::RichText::new(text).size(11.0).color(pal.subtext));
+                        }
+                        if *i == WEB_ROW {
+                            // The web search row: its own look, so it's clearly not an app.
+                            let q = web_query(&self.query).to_string();
+                            let name = engine_name(&engine).unwrap_or("the web");
+                            if let Some(k) = web_row(ui, pal, row, self.sel, moved, hover_ok, "⌕", &format!("search {name} for"), &q, "web ↗") {
+                                match k {
+                                    RowEvent::Hovered => {
+                                        any_hovered = true;
+                                        self.sel = Some(row);
+                                        self.sel_by_mouse = true;
+                                    }
+                                    RowEvent::HoveredStill => any_hovered = true,
+                                    RowEvent::Clicked => to_launch = Some(Kind::Web(q)),
+                                }
+                            }
+                            continue;
+                        }
+                        if *i == AI_ROW {
+                            let q = web_query(&self.query).to_string();
+                            let name = ai_name(&ai_engine());
+                            if let Some(k) = web_row(ui, pal, row, self.sel, moved, hover_ok, "✦", &format!("ask {name} about"), &q, "AI ↗") {
+                                match k {
+                                    RowEvent::Hovered => {
+                                        any_hovered = true;
+                                        self.sel = Some(row);
+                                        self.sel_by_mouse = true;
+                                    }
+                                    RowEvent::HoveredStill => any_hovered = true,
+                                    RowEvent::Clicked => to_launch = Some(Kind::Ai(q)),
+                                }
+                            }
+                            continue;
                         }
                         let e = &self.entries[*i];
                         let pinned = self.pins.contains(&e.id);
@@ -1270,5 +1344,200 @@ mod tests {
         ids.dedup();
         assert_eq!(before, ids.len(), "duplicate setting ids");
         assert!(entries.iter().all(|e| !e.name.is_empty()));
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Web search from the menu
+// ---------------------------------------------------------------------------------------------
+
+/// The results list's marker for the "search the web" row.
+const WEB_ROW: usize = usize::MAX;
+
+static WEB_ENGINE: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+/// Which engine the menu searches the web with (`[launcher] web_search`): google, bing,
+/// duckduckgo, brave, or off.
+pub fn set_web_search(engine: &str) {
+    let mut g = WEB_ENGINE.lock().unwrap_or_else(|e| e.into_inner());
+    if *g != engine {
+        *g = engine.to_string();
+    }
+}
+
+fn web_engine() -> String {
+    WEB_ENGINE.lock().map(|g| g.clone()).unwrap_or_default()
+}
+
+/// The engine's name for the menu row, or None when web search is off.
+fn engine_name(engine: &str) -> Option<&'static str> {
+    match engine {
+        "browser" | "" => Some("your browser"),
+        "google" => Some("Google"),
+        "bing" => Some("Bing"),
+        "duckduckgo" => Some("DuckDuckGo"),
+        "brave" => Some("Brave Search"),
+        _ => None,
+    }
+}
+
+fn web_url(engine: &str, query: &str) -> Option<String> {
+    let base = match engine {
+        "google" | "browser" | "" => "https://www.google.com/search?q=",
+        "bing" => "https://www.bing.com/search?q=",
+        "duckduckgo" => "https://duckduckgo.com/?q=",
+        "brave" => "https://search.brave.com/search?q=",
+        _ => return None,
+    };
+    let q = query.trim();
+    (!q.is_empty()).then(|| format!("{base}{}", url_encode(q)))
+}
+
+fn url_encode(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            b' ' => out.push('+'),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+/// The words to search the web for: everything typed, without a leading "?" (which means "this
+/// is a web search").
+fn web_query(typed: &str) -> &str {
+    typed.trim().trim_start_matches('?').trim()
+}
+
+#[cfg(test)]
+mod web_tests {
+    use super::*;
+
+    #[test]
+    fn searches_open_the_right_page() {
+        assert_eq!(
+            web_url("google", "best pizza & wings").as_deref(),
+            Some("https://www.google.com/search?q=best+pizza+%26+wings")
+        );
+        assert!(web_url("duckduckgo", "rust").unwrap().starts_with("https://duckduckgo.com/?q=rust"));
+        assert_eq!(web_url("off", "x"), None);
+        assert_eq!(web_query("  ?weather today "), "weather today");
+        assert_eq!(engine_name("off"), None);
+        assert_eq!(url_encode("ä"), "%C3%A4");
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Ask AI from the menu
+// ---------------------------------------------------------------------------------------------
+
+/// The results list's marker for the "ask AI" row (just before `WEB_ROW`).
+const AI_ROW: usize = usize::MAX - 1;
+
+static AI_ENGINE: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+/// Which AI the menu asks (`[launcher] ai_search`): google (AI Mode), chatgpt, perplexity,
+/// copilot, or off.
+pub fn set_ai_search(engine: &str) {
+    let mut g = AI_ENGINE.lock().unwrap_or_else(|e| e.into_inner());
+    if *g != engine {
+        *g = engine.to_string();
+    }
+}
+
+fn ai_engine() -> String {
+    AI_ENGINE.lock().map(|g| g.clone()).unwrap_or_default()
+}
+
+fn ai_on() -> bool {
+    ai_engine() != "off"
+}
+
+fn ai_name(engine: &str) -> &'static str {
+    match engine {
+        "chatgpt" => "ChatGPT",
+        "perplexity" => "Perplexity",
+        "copilot" => "Copilot",
+        _ => "Google AI",
+    }
+}
+
+fn ai_url(engine: &str, q: &str) -> String {
+    let q = url_encode(q.trim());
+    match engine {
+        "chatgpt" => format!("https://chatgpt.com/?q={q}"),
+        "perplexity" => format!("https://www.perplexity.ai/search?q={q}"),
+        "copilot" => format!("https://copilot.microsoft.com/?q={q}"),
+        // Google's AI Mode (Gemini doesn't let other apps fill in a question).
+        _ => format!("https://www.google.com/search?udm=50&q={q}"),
+    }
+}
+
+enum RowEvent {
+    /// The mouse moved onto it: it becomes the selection.
+    Hovered,
+    /// The mouse is resting on it.
+    HoveredStill,
+    Clicked,
+}
+
+/// A "search the web" / "ask AI" row: framed and marked so it never looks like an app.
+#[allow(clippy::too_many_arguments)]
+fn web_row(
+    ui: &mut egui::Ui,
+    pal: &Palette,
+    row: usize,
+    sel: Option<usize>,
+    moved: bool,
+    hover_ok: bool,
+    mark: &str,
+    what: &str,
+    q: &str,
+    tag: &str,
+) -> Option<RowEvent> {
+    let (rc, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 30.0), Sense::click());
+    let selected = Some(row) == sel;
+    ui.painter().rect_filled(rc, 4.0, if selected { pal.surface0 } else { pal.surface0.gamma_multiply(0.35) });
+    ui.painter().rect_stroke(
+        rc,
+        4.0,
+        egui::Stroke::new(1.0, pal.accent.gamma_multiply(if selected { 0.9 } else { 0.4 })),
+        egui::StrokeKind::Inside,
+    );
+    if selected && moved {
+        resp.scroll_to_me(None);
+    }
+    ui.painter().text(rc.left_center() + egui::vec2(12.0, 0.0), Align2::LEFT_CENTER, mark, FontId::proportional(15.0), pal.accent);
+    let mut shown: String = q.chars().take(26).collect();
+    if q.chars().count() > 26 {
+        shown.push('…');
+    }
+    ui.painter().text(
+        rc.left_center() + egui::vec2(32.0, 0.0),
+        Align2::LEFT_CENTER,
+        format!("{what} \"{shown}\""),
+        FontId::monospace(13.0),
+        if selected { pal.accent } else { pal.text },
+    );
+    ui.painter().text(rc.right_center() - egui::vec2(10.0, 0.0), Align2::RIGHT_CENTER, tag, FontId::monospace(11.0), pal.subtext);
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if resp.clicked() {
+        return Some(RowEvent::Clicked);
+    }
+    if resp.hovered() {
+        let moving = ui.input(|i| i.pointer.delta() != egui::Vec2::ZERO);
+        return Some(if hover_ok && moving { RowEvent::Hovered } else { RowEvent::HoveredStill });
+    }
+    None
+}
+
+#[cfg(test)]
+mod ai_tests {
+    #[test]
+    fn ai_questions_open_the_right_page() {
+        assert_eq!(super::ai_url("google", "why is the sky blue"), "https://www.google.com/search?udm=50&q=why+is+the+sky+blue");
+        assert_eq!(super::ai_url("chatgpt", "hi"), "https://chatgpt.com/?q=hi");
     }
 }

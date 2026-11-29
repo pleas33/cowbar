@@ -39,6 +39,10 @@ pub struct Look {
     border: u32,
     accent: [u8; 3],
     dark: bool,
+    /// Which parts of Windows follow the theme.
+    title_bars: bool,
+    set_dark: bool,
+    set_accent: bool,
 }
 
 fn colorref(c: Color32) -> u32 {
@@ -58,6 +62,9 @@ impl Look {
             border: colorref(p.surface1),
             accent: [p.accent.r(), p.accent.g(), p.accent.b()],
             dark: luma(p.base) < 0.5,
+            title_bars: true,
+            set_dark: true,
+            set_accent: true,
         }
     }
 }
@@ -69,8 +76,13 @@ static STYLED: Mutex<Option<HashMap<isize, Look>>> = Mutex::new(None);
 static START: Once = Once::new();
 
 /// Called every frame with the current config and (real, not previewed) theme.
-pub fn set(on: bool, pal: &Palette) {
-    let look = on.then(|| Look::of(pal));
+pub fn set(on: bool, title_bars: bool, dark_mode: bool, accent: bool, pal: &Palette) {
+    let look = (on && (title_bars || dark_mode || accent)).then(|| Look {
+        title_bars,
+        set_dark: dark_mode,
+        set_accent: accent,
+        ..Look::of(pal)
+    });
     *WANT.lock().unwrap_or_else(|e| e.into_inner()) = look;
     START.call_once(|| {
         std::thread::spawn(worker);
@@ -83,8 +95,8 @@ fn worker() {
         let want = *WANT.lock().unwrap_or_else(|e| e.into_inner());
         if applied != Some(want) {
             match want {
-                Some(look) => apply_system(look),
-                None => restore(),
+                Some(look) if look.set_dark || look.set_accent => apply_system(look),
+                _ => restore(),
             }
             applied = Some(want);
         }
@@ -109,7 +121,7 @@ pub fn reset_title_bars() {
 // ---------------------------------------------------------------------------------------------
 
 fn title_bars(want: Option<Look>) {
-    let Some(look) = want else {
+    let Some(look) = want.filter(|l| l.title_bars) else {
         reset_title_bars();
         return;
     };
@@ -273,7 +285,24 @@ fn write(s: &Saved) {
 
 fn apply_system(look: Look) {
     let now = read_saved();
-    let want = wanted(look);
+    let mut want = wanted(look);
+    // The parts that don't follow the theme stay as the user had them (their saved colors if
+    // cowbar changed them before, else what they are now): e.g. dark mode left alone so a
+    // browser keeps its own look.
+    let original: Saved = std::fs::read_to_string(saved_path())
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_else(read_saved);
+    if !look.set_dark {
+        want.apps_use_light_theme = original.apps_use_light_theme;
+        want.system_uses_light_theme = original.system_uses_light_theme;
+    }
+    if !look.set_accent {
+        want.accent_color = original.accent_color;
+        want.colorization_color = original.colorization_color;
+        want.accent_color_menu = original.accent_color_menu;
+        want.accent_palette = original.accent_palette.clone();
+    }
     if now == want {
         return;
     }

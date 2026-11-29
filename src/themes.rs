@@ -440,7 +440,7 @@ impl Themes {
                     let _ = std::fs::create_dir_all(&dir);
                     run("explorer.exe", &[&dir.to_string_lossy()]);
                 }
-                Act::Gallery => run("cmd.exe", &["/c", "start", "", GALLERY_URL]),
+                Act::Gallery => crate::browser::open_url(GALLERY_URL),
                 Act::Close => {
                     self.open = false;
                     self.hovered = None;

@@ -64,6 +64,30 @@ const CPU_STYLES: &[(&str, &str)] = &[
     ("speed", "CPU 23% 4.2G (speed)"),
     ("graph", "CPU ▁▂▅▃▂▃▆▄ 23% (graph)"),
 ];
+const WEB_ENGINES: &[(&str, &str)] = &[
+    ("browser", "your browser's own search engine"),
+    ("google", "Google"),
+    ("bing", "Bing"),
+    ("duckduckgo", "DuckDuckGo"),
+    ("brave", "Brave Search"),
+    ("off", "off (apps and settings only)"),
+];
+const AI_ENGINES: &[(&str, &str)] = &[
+    ("google", "Google AI Mode"),
+    ("chatgpt", "ChatGPT"),
+    ("perplexity", "Perplexity"),
+    ("copilot", "Copilot"),
+    ("off", "off"),
+];
+const BROWSERS: &[(&str, &str)] = &[
+    ("auto", "auto (your default, never Edge)"),
+    ("chrome", "Chrome"),
+    ("firefox", "Firefox"),
+    ("brave", "Brave"),
+    ("opera", "Opera / Opera GX"),
+    ("vivaldi", "Vivaldi"),
+    ("zen", "Zen"),
+];
 const RAM_STYLES: &[(&str, &str)] = &[
     ("full", "RAM 15.0/34G"),
     ("plain", "15.0/34G"),
@@ -83,7 +107,10 @@ const SECTIONS: &[Section] = &[
             s("bar", "font", "Font", "A font file name from C:\\Windows\\Fonts (like CascadiaMono.ttf or segoeui.ttf), or a full path to one.", Kind::Text { hint: "CascadiaMono.ttf" }),
             s("bar", "font_size", "Font size", "Size of the text on the bar.", Kind::Float { min: 6.0, max: 48.0, step: 0.5 }),
             s("launcher", "label", "Menu button text", "The word on the button at the far left that opens cowbar's menu.", Kind::Text { hint: "cowbar" }),
-            s("bar", "match_windows", "Windows matches the theme", "Other apps' title bars, Windows' accent color and dark or light mode follow the cowbar theme. Turn off to get your own Windows colors back.", Kind::Bool),
+            s("bar", "match_windows", "Windows matches the theme", "Windows follows the cowbar theme (the three switches below pick which parts). Off: your own Windows colors come back.", Kind::Bool),
+            s("bar", "match_title_bars", "  · other apps' title bars", "Programs with a normal Windows title bar get the theme's colors on it.", Kind::Bool),
+            s("bar", "match_dark_mode", "  · dark / light mode", "Windows (and the apps that follow it) switch to dark or light with the theme. Browsers follow this too: turn it off to keep your browser's own look.", Kind::Bool),
+            s("bar", "match_accent", "  · accent color", "Windows' accent color (selections, switches, highlights) becomes the theme's. Some browsers use it too: turn it off to keep your browser's own colors.", Kind::Bool),
             s("bar", "minimize_animation", "Instant minimize & restore", "On: windows vanish and come back instantly. Off: Windows' own animation, which shrinks windows toward the hidden taskbar at the bottom (the wrong way with cowbar at the top). Your own Windows setting returns when cowbar quits.", Kind::BoolNot),
         ],
     },
@@ -100,6 +127,7 @@ const SECTIONS: &[Section] = &[
             s("tasks", "attention", "Highlight apps that want attention", "When a program flashes for attention (a new Discord message, a finished download, ...), its icon gets a highlight square until you open it.", Kind::Bool),
             s("tasks", "theme_icons", "Theme the app icons (beta)", "Draws every program icon on the bar in one color from your theme (the app in front in the accent color), so the whole bar matches. Beta: some icons may look plain.", Kind::Bool),
             s("tasks", "hover_names", "Name tags on pinned apps", "Point at a pinned app on the bar and a small tag with its name shows right under it. (Open programs show their window preview instead.)", Kind::Bool),
+            s("tasks", "front_in_color", "App in front keeps its colors", "With themed icons on, the program you're using shows its normal full-color icon; the rest stay in the theme's colors.", Kind::Bool),
             s("tasks", "letters", "Letters instead of icons", "Shows each program as its first letter on a small tile (S for Spotify, C for Chrome) instead of its icon. Hover a letter to see the full name, click it to switch to that program, like always.", Kind::Bool),
             s("workspaces", "enabled", "Desktops", "The \"1 2 +\" buttons left of the clock for Windows' virtual desktops.", Kind::Bool),
         ],
@@ -138,6 +166,10 @@ const SECTIONS: &[Section] = &[
         links: &[],
         settings: &[
             s("launcher", "block_start", "Win opens cowbar's menu", "A tap of the Win key opens cowbar's menu instead of the Windows Start menu. Every Win shortcut (Win+E, Win+Shift+S, ...) still works.", Kind::Bool),
+            s("launcher", "web_search", "Web search in the menu", "Type in cowbar's menu and the last result searches the web in your default browser (it's picked straight away when nothing on your PC matches). Start with ? to always search the web.", Kind::Choice(WEB_ENGINES)),
+            s("launcher", "browser", "Browser for links and searches", "Where cowbar opens web searches, AI questions and links (donate, GitHub, theme gallery). Auto = your Windows default browser, never Edge; if that's missing, another installed browser. Pick one to always use it.", Kind::Choice(BROWSERS)),
+            s("launcher", "ai_search", "Ask AI in the menu", "Under the web search, a second row asks an AI about what you typed, in your browser. (Gemini can't be filled in by other apps; Google AI Mode is Google's AI that can.)", Kind::Choice(AI_ENGINES)),
+            s("launcher", "win_x", "Win+X opens cowbar's tools menu", "Win+X shows cowbar's own version of Windows' power-user menu (Device Manager, Terminal, Task Manager, shut down, ...) in your theme. Off = Windows' own Win+X menu.", Kind::Bool),
             s("launcher", "win_space", "Win+Space opens the menu", "Also opens cowbar's menu. This replaces Windows' keyboard-language switch on Win+Space.", Kind::Bool),
             s("tasks", "keys", "Win+1 to Win+9", "Switch to the 1st to 9th program on the bar. Off = Windows' own Win+number shortcuts.", Kind::Bool),
             s("workspaces", "keys", "Desktop shortcuts", "Win+Ctrl+1 to 9 go to desktop N, Win+Ctrl+W closes the current one.", Kind::Bool),
@@ -192,7 +224,11 @@ pub struct SettingsWindow {
 }
 
 fn open_url(url: &str) {
-    let _ = std::process::Command::new("explorer.exe").arg(url).spawn();
+    if url.starts_with("http") {
+        crate::browser::open_url(url);
+    } else {
+        let _ = std::process::Command::new("explorer.exe").arg(url).spawn();
+    }
 }
 
 impl SettingsWindow {

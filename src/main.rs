@@ -3,6 +3,7 @@
 mod anim;
 mod appbar;
 mod appvol;
+mod browser;
 mod attention;
 mod audio;
 mod calendar;
@@ -33,6 +34,7 @@ mod volume;
 mod startguard;
 mod volpop;
 mod welcome;
+mod winx;
 mod winstyle;
 mod workspaces;
 
@@ -71,6 +73,7 @@ struct Cowbar {
     nametag: nametag::NameTag,
     /// The pinned app under the mouse this frame: (name, icon center x in pixels, bar index).
     pin_hover: Option<(String, i32, usize)>,
+    winx: winx::WinX,
     pins_at: Instant,
     /// Slow system queries run on their own thread; the UI only reads its latest snapshot.
     sampler: sampler::Sampler,
@@ -144,29 +147,6 @@ fn open_task_manager() {
     let _ = std::process::Command::new("taskmgr.exe").spawn();
 }
 
-/// Open the Windows "Properties" sheet (the same one Explorer shows) for a file or folder.
-fn show_properties(path: &std::path::Path) {
-    use windows::Win32::UI::Shell::{SEE_MASK_INVOKEIDLIST, SHELLEXECUTEINFOW, ShellExecuteExW};
-    use windows::core::PCWSTR;
-    let wide = |s: &std::ffi::OsStr| -> Vec<u16> {
-        use std::os::windows::ffi::OsStrExt;
-        s.encode_wide().chain(std::iter::once(0)).collect()
-    };
-    let file = wide(path.as_os_str());
-    let verb = wide(std::ffi::OsStr::new("properties"));
-    let mut info = SHELLEXECUTEINFOW {
-        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
-        fMask: SEE_MASK_INVOKEIDLIST,
-        lpVerb: PCWSTR(verb.as_ptr()),
-        lpFile: PCWSTR(file.as_ptr()),
-        nShow: 1,
-        ..Default::default()
-    };
-    unsafe {
-        let _ = ShellExecuteExW(&mut info);
-    }
-}
-
 fn install_theme_cli(path: &str) {
     use windows::Win32::UI::WindowsAndMessaging::{
         MB_ICONERROR, MB_ICONINFORMATION, MB_OK, MessageBoxW,
@@ -228,10 +208,6 @@ fn single_instance() -> bool {
     false
 }
 
-fn exe_path() -> Option<std::path::PathBuf> {
-    std::env::current_exe().ok()
-}
-
 fn read_monitors() -> Vec<appbar::Mon> {
     let m = appbar::monitors();
     if m.is_empty() {
@@ -279,6 +255,7 @@ impl Cowbar {
             letters: HashMap::new(),
             nametag: nametag::NameTag::default(),
             pin_hover: None,
+            winx: winx::WinX::default(),
             pins_at: Instant::now() - Duration::from_secs(10),
             sampler: sampler::Sampler::start(cc.egui_ctx.clone()),
             snap_gen: 0,
@@ -333,6 +310,10 @@ impl Cowbar {
             me.loaded.cfg.workspaces.enabled && me.loaded.cfg.workspaces.keys,
         );
         hotkey::set_media_keys(me.loaded.cfg.osd.enabled);
+        menu::set_web_search(&me.loaded.cfg.launcher.web_search);
+        hotkey::set_win_x(me.loaded.cfg.launcher.win_x);
+        menu::set_ai_search(&me.loaded.cfg.launcher.ai_search);
+        browser::set_preferred(&me.loaded.cfg.launcher.browser);
         appvol::set_enabled(me.loaded.cfg.volume.keys_media_only);
         hotkey::start(cc.egui_ctx.clone());
         startguard::set_enabled(me.loaded.cfg.launcher.block_start);
@@ -366,6 +347,10 @@ impl Cowbar {
                 fullscreen::set_enabled(self.loaded.cfg.bar.hide_in_fullscreen);
                 startguard::set_enabled(self.loaded.cfg.launcher.block_start);
                 hotkey::set_media_keys(self.loaded.cfg.osd.enabled);
+                menu::set_web_search(&self.loaded.cfg.launcher.web_search);
+                hotkey::set_win_x(self.loaded.cfg.launcher.win_x);
+                menu::set_ai_search(&self.loaded.cfg.launcher.ai_search);
+                browser::set_preferred(&self.loaded.cfg.launcher.browser);
                 appvol::set_enabled(self.loaded.cfg.volume.keys_media_only);
                 hotkey::configure(
                     self.loaded.cfg.launcher.win_space,
@@ -702,7 +687,6 @@ impl Cowbar {
                     vec![
                         ("Task Manager", popup::Action::TaskManager),
                         ("Settings...", popup::Action::Settings),
-                        ("cowbar properties", popup::Action::Focus(-1)),
                         ("Quit cowbar", popup::Action::Quit),
                     ],
                 );
@@ -837,7 +821,7 @@ impl Cowbar {
                 let wants = cfg.tasks.attention && !t.focused && attention::wants(t.hwnd);
                 if wants {
                     // A soft glow behind the icon (the bar under it is drawn below).
-                    p.rect_filled(rect.shrink(1.0), radius, pal.attention.gamma_multiply(0.16));
+                    p.rect_filled(rect.shrink(1.0), radius, pal.attention.gamma_multiply(0.26));
                 } else if t.focused {
                     p.rect_filled(rect, radius, pal.surface0);
                 } else if resp.hovered() {
@@ -862,7 +846,7 @@ impl Cowbar {
                     Some((Some((color, mono)), _)) => {
                         // "Theme the icons": the one-color copy in the theme's text color, the
                         // app in front in the accent color.
-                        let (tex, tint) = if cfg.tasks.theme_icons {
+                        let (tex, tint) = if cfg.tasks.theme_icons && !(t.focused && cfg.tasks.front_in_color) {
                             (mono, if wants { pal.attention } else if t.focused { pal.accent } else { pal.icons })
                         } else if t.focused || resp.hovered() {
                             (color, Color32::WHITE)
@@ -893,14 +877,14 @@ impl Cowbar {
                         );
                     }
                 }
-                if t.focused || wants {
-                    // The bar under the app in front, or (in the attention color) under one that
-                    // wants attention.
+                if t.focused {
+                    // The bar under the app in front (attention is the highlight alone, so the two
+                    // never look alike).
                     let u = egui::Rect::from_min_max(
                         egui::pos2(rect.left() + 7.0, rect.bottom() - 3.0),
                         egui::pos2(rect.right() - 7.0, rect.bottom() - 1.0),
                     );
-                    p.rect_filled(u, 1.0, if wants { pal.attention } else { pal.accent });
+                    p.rect_filled(u, 1.0, pal.accent);
                 }
                 if resp.clicked() {
                     clicked = Some(t.clone());
@@ -1615,6 +1599,14 @@ impl eframe::App for Cowbar {
         self.refresh_pins(&ctx);
         self.hover = None;
         self.pin_hover = None;
+        if hotkey::take_win_x() {
+            // Win+X: cowbar's menu at the left, under the bar, on the monitor the mouse is on.
+            let m = self.mons[appbar::monitor_index_at_cursor(&self.mons)];
+            let y = m.top + self.bar_h_px(m) + (2.0 * m.scale) as i32;
+            self.winx.toggle_at(m.left + (6.0 * m.scale) as i32, y, m);
+        }
+        let winx_pal = self.loaded.pal;
+        self.winx.show(&ctx, &winx_pal);
         if hotkey::take() {
             if std::env::var_os("COWBAR_DEBUG").is_some() {
                 eprintln!("cowbar: toggling menu (open was {})", self.menu.open);
@@ -1705,7 +1697,13 @@ impl eframe::App for Cowbar {
         self.menu.show(&ctx, menu_h, &pal);
         startguard::set_menu_open(self.menu.open);
         let real_pal = self.loaded.pal;
-        winstyle::set(cfg.bar.match_windows, &real_pal);
+        winstyle::set(
+            cfg.bar.match_windows,
+            cfg.bar.match_title_bars,
+            cfg.bar.match_dark_mode,
+            cfg.bar.match_accent,
+            &real_pal,
+        );
         anim::set(cfg.bar.minimize_animation);
         if let Some(id) = self.themes.show(&ctx, &real_pal, &cfg.theme)
             && let Err(e) = config::set_theme(&id)
@@ -1812,11 +1810,6 @@ impl eframe::App for Cowbar {
         // Right-click menus.
         if let Some(action) = self.ctx_menu.show(&ctx, &pal) {
             match action {
-                popup::Action::Focus(-1) => {
-                    if let Some(p) = exe_path() {
-                        show_properties(&p);
-                    }
-                }
                 popup::Action::Focus(h) => tasks::focus(h),
                 popup::Action::NewTab(h) => tasks::open_new_tab(h),
                 popup::Action::NewWindow(h) => {
@@ -1879,7 +1872,7 @@ impl eframe::App for Cowbar {
                     self.themes.open_at(x, y, m);
                 }
                 popup::Action::Donate => {
-                    let _ = std::process::Command::new("explorer.exe").arg(DONATE_URL).spawn();
+                    browser::open_url(DONATE_URL);
                 }
                 popup::Action::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             }

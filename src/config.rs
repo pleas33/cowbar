@@ -28,6 +28,9 @@ all_monitors = true            # one bar on every monitor
 hide_in_fullscreen = true      # the bar slips behind full-screen apps (games, F11 video)
 match_windows = true           # Windows follows the theme: title bars, accent color, dark/light
                                # mode (false puts your own Windows colors back)
+match_title_bars = true        # ... other apps' title bars
+match_dark_mode = true         # ... dark / light mode (browsers follow it: false keeps their look)
+match_accent = true            # ... the accent color (browsers use it too)
 minimize_animation = false     # Windows animates minimizing toward the hidden bottom taskbar
                                # (the wrong way); false = windows just vanish and come back
 
@@ -36,6 +39,13 @@ label = "cowbar"               # text on the menu button (right-click it to edit
 win_space = true               # Win+Space opens the cowbar menu
 block_start = true             # true: a lone Win tap no longer opens the Windows Start menu
                                # (Win+Space replaces the Windows input-language switch)
+web_search = "browser"         # search the web from the menu: browser (your browser's own search
+                               # engine), google, bing, duckduckgo, brave, off
+win_x = true                   # Win+X opens cowbar's menu of Windows tools (false = Windows' own)
+ai_search = "google"           # ask AI from the menu: google (AI Mode), chatgpt, perplexity, copilot, off
+browser = "auto"               # for links and searches: auto (your default, never Edge), chrome, firefox,
+                               # brave, opera, vivaldi, zen
+                               # (start a search with ? to always search the web)
 
 [workspaces]                   # virtual desktops: "1 2 +" left of the clock
 enabled = true
@@ -49,6 +59,7 @@ keys = true                    # Win+1..9 = focus the Nth icon on the bar
                                # (replaces Windows' "open taskbar app N" shortcuts; false keeps them)
 attention = true               # highlight a program that wants attention (a new message, ...)
 theme_icons = false            # beta: draw program icons in one color from the theme
+front_in_color = false         # with themed icons, the program in front keeps its own colors
 letters = false                # show each program's first letter instead of its icon
 hover_names = true             # a small name tag under a pinned app on hover
 
@@ -179,6 +190,11 @@ pub struct Bar {
     pub hide_in_fullscreen: bool,
     /// Windows follows the theme: other apps' title bars, the accent color and dark/light mode.
     pub match_windows: bool,
+    /// The parts of `match_windows`: other apps' title bars, dark/light mode, the accent color.
+    /// Browsers follow dark mode and the accent: turn those off to keep a browser's own look.
+    pub match_title_bars: bool,
+    pub match_dark_mode: bool,
+    pub match_accent: bool,
     /// Windows' minimize / restore animation (it heads for the hidden bottom taskbar).
     pub minimize_animation: bool,
 }
@@ -189,6 +205,14 @@ pub struct Launcher {
     pub label: String,
     pub win_space: bool,
     pub block_start: bool,
+    /// Search the web from the menu: google, bing, duckduckgo, brave or off.
+    pub web_search: String,
+    /// Win+X opens cowbar's menu of Windows tools instead of Windows' own.
+    pub win_x: bool,
+    /// Ask AI from the menu: google (AI Mode), chatgpt, perplexity, copilot or off.
+    pub ai_search: String,
+    /// Browser for links and searches: auto (the Windows default, never Edge) or a name.
+    pub browser: String,
 }
 
 #[derive(Deserialize, Clone)]
@@ -201,6 +225,8 @@ pub struct Tasks {
     pub attention: bool,
     /// Beta: draw program icons in one color from the theme.
     pub theme_icons: bool,
+    /// With themed icons, the program in front keeps its own colors.
+    pub front_in_color: bool,
     /// Show each program's first letter instead of its icon.
     pub letters: bool,
     /// A small name tag under an icon on hover.
@@ -336,6 +362,9 @@ impl Default for Bar {
             all_monitors: true,
             hide_in_fullscreen: true,
             match_windows: true,
+            match_title_bars: true,
+            match_dark_mode: true,
+            match_accent: true,
             minimize_animation: false,
         }
     }
@@ -346,6 +375,10 @@ impl Default for Launcher {
             label: "cowbar".into(),
             win_space: true,
             block_start: true,
+            web_search: "browser".into(),
+            win_x: true,
+            ai_search: "google".into(),
+            browser: "auto".into(),
         }
     }
 }
@@ -357,6 +390,7 @@ impl Default for Tasks {
             keys: true,
             attention: true,
             theme_icons: false,
+            front_in_color: false,
             letters: false,
             hover_names: true,
         }

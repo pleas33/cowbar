@@ -172,7 +172,7 @@ fn new_window_for(exe: &str, alias: impl Fn(&str) -> Option<String>) -> Option<N
     let lower = exe.to_lowercase();
     let file = lower.rsplit('\\').next().unwrap_or(&lower);
     let stem = file.strip_suffix(".exe").unwrap_or(file);
-    if ONE_WINDOW_APPS.contains(&stem) {
+    if ONE_WINDOW_APPS.contains(&stem) || crate::browser::is_edge(exe) {
         return None;
     }
     // Games from the usual libraries: one copy only.

@@ -98,7 +98,11 @@ fn installed() -> bool {
 }
 
 fn open(target: &str) {
-    let _ = std::process::Command::new("explorer.exe").arg(target).spawn();
+    if target.starts_with("http") {
+        crate::browser::open_url(target);
+    } else {
+        let _ = std::process::Command::new("explorer.exe").arg(target).spawn();
+    }
 }
 
 /// Run the setup through the shell, so Windows can ask for admin (CreateProcess can't elevate).
