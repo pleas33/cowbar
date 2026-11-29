@@ -1378,6 +1378,10 @@ impl Cowbar {
                     self.calendar.toggle_at(to_px(cr.rect.center().x), popup_y, mon);
                 }
             }
+            // Right-click the clock: link Google / iPhone calendars.
+            if cr.secondary_clicked() {
+                self.calendar.open_links_at(to_px(cr.rect.center().x), popup_y, mon);
+            }
             // Something still to come today: a small dot on the clock.
             let today = clock_now.date_naive();
             let later = self.reminders.on(today).iter().any(|it| {
@@ -1751,6 +1755,11 @@ impl eframe::App for Cowbar {
                     }
                 }
                 popup::Action::EditConfig => open_config(),
+                popup::Action::Calendars => {
+                    let mon = self.mons[0];
+                    let y = mon.top + self.bar_h_px(mon) + (2.0 * mon.scale) as i32;
+                    self.calendar.open_links_at((mon.left + mon.right) / 2, y, mon);
+                }
                 popup::Action::Themes => {
                     let (x, y, m) = self.ctx_menu.anchor();
                     self.themes.open_at(x, y, m);

@@ -623,3 +623,12 @@ mod seconds_tests {
         assert_eq!(super::with_seconds("%R"), "%T");
     }
 }
+
+/// Set `key = ["a", "b"]` inside `[table]` (see `set_key`).
+pub fn set_list(table: &str, key: &str, items: &[String]) -> Result<(), String> {
+    let quoted: Vec<String> = items
+        .iter()
+        .map(|s| format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"")))
+        .collect();
+    set_key(table, key, &format!("[{}]", quoted.join(", ")))
+}

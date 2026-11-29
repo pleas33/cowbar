@@ -158,6 +158,94 @@ pub struct Event {
     pub date: NaiveDate,
     pub time: Option<NaiveTime>,
     pub text: String,
+    /// Which calendar link it came from (index into the links).
+    pub source: usize,
+}
+
+/// How a calendar link is doing, for the "linked calendars" page.
+#[derive(Clone, PartialEq, Debug)]
+pub struct LinkStatus {
+    pub url: String,
+    /// The calendar's own name, with the service it's from: "Work (Google)".
+    pub name: String,
+    pub events: usize,
+    pub loading: bool,
+    pub error: Option<String>,
+}
+
+/// A pasted link made ready to download: trimmed, quotes dropped, webcal:// -> https://.
+pub fn normalize_link(s: &str) -> String {
+    let s = s.trim().trim_matches(|c| c == '"' || c == '\'' || c == '<' || c == '>').trim();
+    match s.strip_prefix("webcal://") {
+        Some(rest) => format!("https://{rest}"),
+        None => s.to_string(),
+    }
+}
+
+/// What's wrong with a pasted link before even trying it, in words a user can act on.
+pub fn link_problem(s: &str) -> Option<String> {
+    let l = normalize_link(s).to_lowercase();
+    if l.is_empty() {
+        return Some("paste a calendar link first".into());
+    }
+    if !(l.starts_with("https://") || l.starts_with("http://")) {
+        return Some("that's not a link: it should start with https:// or webcal://".into());
+    }
+    if l.contains("calendar.google.com") && !l.contains("/ical/") {
+        return Some("that's Google's web link: copy \"Secret address in iCal format\" instead".into());
+    }
+    if l.contains("icloud.com") && !l.contains("/published/") {
+        return Some("that's an iCloud web link: use Public Calendar > Share Link on the iPhone".into());
+    }
+    None
+}
+
+fn service(url: &str) -> String {
+    let host = url.split("://").nth(1).unwrap_or(url).split('/').next().unwrap_or(url);
+    if host.contains("google") {
+        "Google".into()
+    } else if host.contains("icloud") {
+        "iCloud".into()
+    } else if host.contains("outlook") || host.contains("office365") || host.contains("live.com") {
+        "Outlook".into()
+    } else {
+        host.trim_start_matches("www.").to_string()
+    }
+}
+
+/// The calendar's own name from an .ics file.
+fn ics_name(text: &str) -> Option<String> {
+    text.lines()
+        .find_map(|l| l.strip_prefix("X-WR-CALNAME:"))
+        .map(|n| unescape(n.trim()))
+        .filter(|n| !n.is_empty())
+}
+
+/// Download and read one calendar link.
+fn load_link(url: &str, source: usize) -> (LinkStatus, Vec<Event>) {
+    let svc = service(url);
+    let mut st = LinkStatus { url: url.to_string(), name: format!("{svc} calendar"), events: 0, loading: false, error: None };
+    let Some(body) = crate::update::curl(&[&normalize_link(url)]) else {
+        // iCloud answers "not found" for a few minutes after Public Calendar is turned on, and
+        // for good once it's turned off (turning it on again makes a new link).
+        st.error = Some(if svc == "iCloud" {
+            "not live yet: wait a few min, or copy it again".into()
+        } else {
+            "couldn't download it: copy the link again".into()
+        });
+        return (st, Vec::new());
+    };
+    let text = String::from_utf8_lossy(&body);
+    if !text.contains("BEGIN:VCALENDAR") {
+        st.error = Some("that link isn't a calendar file: copy the iCal / public link".into());
+        return (st, Vec::new());
+    }
+    if let Some(n) = ics_name(&text) {
+        st.name = format!("{n} ({svc})");
+    }
+    let events = parse_ics(&text, source);
+    st.events = events.len();
+    (st, events)
 }
 
 /// Something on a day, for the calendar pop-up.
@@ -167,6 +255,8 @@ pub struct Item {
     /// Index into the reminders (deletable), or None for a calendar event.
     pub reminder: Option<usize>,
     pub repeat: Repeat,
+    /// For calendar events: which linked calendar (for its color).
+    pub source: Option<usize>,
 }
 
 /// A reminder going off.
@@ -183,6 +273,8 @@ pub struct Reminders {
     checked: Instant,
     events: Arc<Mutex<Vec<Event>>>,
     links: Arc<Mutex<Vec<String>>>,
+    statuses: Arc<Mutex<Vec<LinkStatus>>>,
+    refresh_now: Arc<std::sync::atomic::AtomicBool>,
 }
 
 fn path() -> std::path::PathBuf {
@@ -197,27 +289,51 @@ impl Reminders {
     pub fn start() -> Self {
         let events = Arc::new(Mutex::new(Vec::new()));
         let links: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
-        let (ev, ln) = (events.clone(), links.clone());
+        let statuses: Arc<Mutex<Vec<LinkStatus>>> = Arc::new(Mutex::new(Vec::new()));
+        let refresh_now = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (ev, ln, stt, rf) = (events.clone(), links.clone(), statuses.clone(), refresh_now.clone());
         std::thread::spawn(move || {
             let mut last: Vec<String> = Vec::new();
             let mut fetched = Instant::now() - CALENDAR_EVERY;
             loop {
                 let now_links = ln.lock().map(|l| l.clone()).unwrap_or_default();
-                if now_links != last || fetched.elapsed() >= CALENDAR_EVERY {
+                let asked = rf.swap(false, std::sync::atomic::Ordering::SeqCst);
+                if now_links != last || asked || fetched.elapsed() >= CALENDAR_EVERY {
+                    // Show "loading" right away, keeping what's known about each link.
+                    if let Ok(mut s) = stt.lock() {
+                        let old = s.clone();
+                        *s = now_links
+                            .iter()
+                            .map(|u| {
+                                let mut st = old.iter().find(|o| o.url == *u).cloned().unwrap_or(LinkStatus {
+                                    url: u.clone(),
+                                    name: format!("{} calendar", service(u)),
+                                    events: 0,
+                                    loading: true,
+                                    error: None,
+                                });
+                                st.loading = true;
+                                st
+                            })
+                            .collect();
+                    }
                     let mut all = Vec::new();
-                    for url in &now_links {
-                        let url = url.trim().replacen("webcal://", "https://", 1);
-                        if let Some(body) = crate::update::curl(&[&url]) {
-                            all.extend(parse_ics(&String::from_utf8_lossy(&body)));
-                        }
+                    let mut done = Vec::new();
+                    for (i, url) in now_links.iter().enumerate() {
+                        let (st, evs) = load_link(url, i);
+                        all.extend(evs);
+                        done.push(st);
                     }
                     if let Ok(mut g) = ev.lock() {
                         *g = all;
                     }
+                    if let Ok(mut s) = stt.lock() {
+                        *s = done;
+                    }
                     last = now_links;
                     fetched = Instant::now();
                 }
-                std::thread::sleep(Duration::from_secs(5));
+                std::thread::sleep(Duration::from_millis(500));
             }
         });
         let mut r = Self {
@@ -226,6 +342,8 @@ impl Reminders {
             checked: Instant::now(),
             events,
             links,
+            statuses,
+            refresh_now,
         };
         r.reload();
         r
@@ -256,6 +374,32 @@ impl Reminders {
         {
             *g = links.to_vec();
         }
+    }
+
+    /// How each calendar link is doing.
+    pub fn statuses(&self) -> Vec<LinkStatus> {
+        self.statuses.lock().map(|s| s.clone()).unwrap_or_default()
+    }
+
+    /// Download the calendar links again now.
+    pub fn refresh_links(&self) {
+        self.refresh_now.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Calendars (by link index) with events on `day`.
+    pub fn sources_on(&self, day: NaiveDate) -> Vec<usize> {
+        let mut v: Vec<usize> = self
+            .events
+            .lock()
+            .map(|ev| ev.iter().filter(|e| e.date == day).map(|e| e.source).collect())
+            .unwrap_or_default();
+        v.sort();
+        v.dedup();
+        v
+    }
+
+    pub fn has_reminder_on(&self, day: NaiveDate) -> bool {
+        self.list.iter().any(|r| r.occurs_on(day))
     }
 
     /// Pick up edits made to the file by hand (checked every couple of seconds).
@@ -297,7 +441,7 @@ impl Reminders {
             .iter()
             .enumerate()
             .filter(|(_, r)| r.occurs_on(day))
-            .map(|(i, r)| Item { time: r.at(), text: r.text.clone(), reminder: Some(i), repeat: r.repeat })
+            .map(|(i, r)| Item { time: r.at(), text: r.text.clone(), reminder: Some(i), repeat: r.repeat, source: None })
             .collect();
         if let Ok(ev) = self.events.lock() {
             v.extend(ev.iter().filter(|e| e.date == day).map(|e| Item {
@@ -305,15 +449,11 @@ impl Reminders {
                 text: e.text.clone(),
                 reminder: None,
                 repeat: Repeat::Never,
+                source: Some(e.source),
             }));
         }
         v.sort_by_key(|i| i.time);
         v
-    }
-
-    pub fn has_any_on(&self, day: NaiveDate) -> bool {
-        self.list.iter().any(|r| r.occurs_on(day))
-            || self.events.lock().is_ok_and(|ev| ev.iter().any(|e| e.date == day))
     }
 
     /// The first reminder going off now.
@@ -355,7 +495,7 @@ impl Reminders {
 
 /// Events from an .ics file, with simple repeats (FREQ=DAILY/WEEKLY/MONTHLY/YEARLY, honoring
 /// COUNT and UNTIL) expanded over the next year.
-pub fn parse_ics(text: &str) -> Vec<Event> {
+pub fn parse_ics(text: &str, source: usize) -> Vec<Event> {
     // Unfold: a line starting with a space continues the one before.
     let mut lines: Vec<String> = Vec::new();
     for raw in text.lines() {
@@ -378,7 +518,7 @@ pub fn parse_ics(text: &str) -> Vec<Event> {
             if let Some((Some((date, time)), text, rule)) = cur.take() {
                 let text = unescape(&text);
                 for d in expand(date, &rule, today - chrono::Days::new(62), horizon) {
-                    out.push(Event { date: d, time, text: text.clone() });
+                    out.push(Event { date: d, time, text: text.clone(), source });
                 }
             }
             continue;
@@ -519,7 +659,7 @@ mod tests {
     fn calendar_links_are_read() {
         let ics = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nDTSTART;VALUE=DATE:20991224\r\nSUMMARY:Christmas\r\n  eve\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nDTSTART:20991101T100000\r\nRRULE:FREQ=WEEKLY;COUNT=3\r\nSUMMARY:Gym\\, legs\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
         // Far-future dates stay outside the one-year window, so use expand directly for those.
-        assert!(parse_ics(ics).is_empty());
+        assert!(parse_ics(ics, 0).is_empty());
         let start = NaiveDate::from_ymd_opt(2026, 11, 1).unwrap();
         let days = expand(start, "FREQ=WEEKLY;COUNT=3", start, start + chrono::Days::new(400));
         assert_eq!(days.len(), 3);
@@ -529,6 +669,22 @@ mod tests {
             "BEGIN:VEVENT\nDTSTART;VALUE=DATE:{}\nSUMMARY:Soon\nEND:VEVENT\n",
             (Local::now().date_naive() + chrono::Days::new(3)).format("%Y%m%d")
         );
-        assert_eq!(parse_ics(&near)[0].text, "Soon");
+        assert_eq!(parse_ics(&near, 0)[0].text, "Soon");
+    }
+}
+
+#[cfg(test)]
+mod link_tests {
+    use super::*;
+
+    #[test]
+    fn pasted_links_are_checked_in_plain_words() {
+        assert_eq!(normalize_link("  webcal://p42-caldav.icloud.com/published/2/abc "), "https://p42-caldav.icloud.com/published/2/abc");
+        assert!(link_problem("https://calendar.google.com/calendar/ical/me%40gmail.com/private-abc/basic.ics").is_none());
+        assert!(link_problem("webcal://p42-caldav.icloud.com/published/2/abc").is_none());
+        assert!(link_problem("https://calendar.google.com/calendar/u/0/r").unwrap().contains("Secret address"));
+        assert!(link_problem("my calendar").unwrap().contains("https://"));
+        assert_eq!(service("https://p42-caldav.icloud.com/x"), "iCloud");
+        assert_eq!(ics_name("BEGIN:VCALENDAR\nX-WR-CALNAME:Work\n"), Some("Work".into()));
     }
 }

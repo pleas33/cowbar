@@ -27,6 +27,11 @@ pub struct CalendarPopup {
     new_text: String,
     new_repeat: Repeat,
     error: Option<String>,
+    page: Page,
+    link_input: String,
+    /// Which how-to is shown: 0 Google, 1 iPhone.
+    help: u8,
+    link_msg: Option<String>,
 }
 
 fn first_of(d: NaiveDate) -> NaiveDate {
@@ -48,6 +53,18 @@ fn grid(month: NaiveDate) -> Vec<NaiveDate> {
 }
 
 impl CalendarPopup {
+    /// Open straight on the "linked calendars" page (right-click the clock, or the bar's menu).
+    pub fn open_links_at(&mut self, center_px: i32, y_px: i32, mon: Mon) {
+        if !self.open {
+            self.toggle_at(center_px, y_px, mon);
+        }
+        self.center_px = center_px;
+        self.y_px = y_px;
+        self.mon = mon;
+        self.page = Page::Calendars;
+        self.serial += 1;
+    }
+
     pub fn toggle_at(&mut self, center_px: i32, y_px: i32, mon: Mon) {
         if self.open {
             self.open = false;
@@ -63,9 +80,14 @@ impl CalendarPopup {
         self.month = Some(first_of(today));
         self.selected = Some(today);
         self.error = None;
+        self.page = Page::Month;
+        self.link_msg = None;
     }
 
     pub fn show(&mut self, ctx: &egui::Context, pal: &Palette, rem: &mut Reminders) {
+        if self.open && self.page == Page::Calendars {
+            return self.show_links(ctx, pal, rem);
+        }
         if !self.open {
             return;
         }
@@ -166,8 +188,16 @@ impl CalendarPopup {
                     pal.text
                 };
                 p.text(cell.center() - egui::vec2(0.0, 2.0), Align2::CENTER_CENTER, d.day().to_string(), mono(12.0), col_text);
-                if rem.has_any_on(d) {
-                    p.circle_filled(egui::pos2(cell.center().x, cell.bottom() - 4.0), 2.0, pal.pink);
+                // Dots: pink for reminders, then one per linked calendar in its color.
+                let mut dots: Vec<egui::Color32> = Vec::new();
+                if rem.has_reminder_on(d) {
+                    dots.push(pal.pink);
+                }
+                dots.extend(rem.sources_on(d).into_iter().take(3).map(|s| source_color(pal, s)));
+                let n = dots.len() as f32;
+                for (k, c) in dots.into_iter().enumerate() {
+                    let dx = (k as f32 - (n - 1.0) / 2.0) * 5.0;
+                    p.circle_filled(egui::pos2(cell.center().x + dx, cell.bottom() - 4.0), 2.0, c);
                 }
                 if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                     self.selected = Some(d);
@@ -199,7 +229,10 @@ impl CalendarPopup {
                 if it.text.chars().count() > 26 {
                     text.push('…');
                 }
-                let col = if it.reminder.is_some() { pal.text } else { pal.lavender };
+                let col = match it.source {
+                    Some(s) => source_color(pal, s),
+                    None => pal.text,
+                };
                 p.text(egui::pos2(row.left() + 66.0, row.center().y), Align2::LEFT_CENTER, text, mono(12.0), col);
                 if let Some(idx) = it.reminder {
                     if it.repeat != Repeat::Never {
@@ -272,6 +305,211 @@ impl CalendarPopup {
             self.open = false;
         }
     }
+
+    /// The "linked calendars" page: the list, a box to paste a link, and how to get one.
+    fn show_links(&mut self, ctx: &egui::Context, pal: &Palette, rem: &mut Reminders) {
+        let statuses = rem.statuses();
+        let rows_h: f32 = statuses.iter().map(|s| if s.error.is_some() { 42.0 } else { 26.0 }).sum::<f32>().max(26.0);
+        let height = 44.0 + rows_h + 16.0 + 22.0 + 30.0 + 24.0 + 30.0 + 5.0 * 18.0 + 16.0;
+        let s = self.mon.scale;
+        let x_px = self.center_px - (WIDTH * s / 2.0).round() as i32;
+        let builder = ViewportBuilder::default()
+            .with_title(TITLE)
+            .with_decorations(false)
+            .with_taskbar(false)
+            .with_always_on_top()
+            .with_active(true)
+            .with_position(egui::pos2(x_px as f32 / s, self.y_px as f32 / s))
+            .with_inner_size([WIDTH, height]);
+        let id = ViewportId::from_hash_of(("cowbar-calendar", self.serial));
+        appbar::place_popup(TITLE, self.mon, x_px, self.y_px, WIDTH, height);
+
+        let mut close = false;
+        let mut links: Vec<String> = statuses.iter().map(|s| s.url.clone()).collect();
+        let mut changed = false;
+        ctx.show_viewport_immediate(id, builder, |ui, _| {
+            let rect = ui.max_rect();
+            let p = ui.painter().clone();
+            p.rect_filled(rect, 0.0, pal.base);
+            p.rect_stroke(rect, 0.0, egui::Stroke::new(1.0, pal.surface1), egui::StrokeKind::Inside);
+            match ui.input(|i| i.viewport().focused) {
+                Some(true) => self.seen_focus = true,
+                Some(false) if self.seen_focus => close = true,
+                _ => {}
+            }
+            if ui.input(|i| i.viewport().close_requested()) {
+                close = true;
+            }
+            let mono = |n: f32| FontId::monospace(n);
+            let x0 = rect.left() + 12.0;
+            let inner_w = WIDTH - 24.0;
+            let small_button = |ui: &mut egui::Ui, r: egui::Rect, label: &str, id: (&str, usize), hover: egui::Color32| -> bool {
+                let resp = ui.interact(r, ui.scope_id().with(id), Sense::click());
+                if resp.hovered() {
+                    p.rect_filled(r, 3.0, pal.surface0);
+                }
+                p.text(r.center(), Align2::CENTER_CENTER, label, mono(13.0), if resp.hovered() { hover } else { pal.subtext });
+                resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+            };
+
+            // Header.
+            let mut y = rect.top() + 10.0;
+            let back = egui::Rect::from_min_size(egui::pos2(x0 - 4.0, y), egui::vec2(60.0, 24.0));
+            if small_button(ui, back, "‹ back", ("back", 0), pal.text)
+                || ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
+            {
+                self.page = Page::Month;
+                self.serial += 1;
+            }
+            p.text(egui::pos2(rect.right() - 12.0, y + 12.0), Align2::RIGHT_CENTER, "linked calendars", mono(13.0), pal.text);
+            y += 34.0;
+
+            // The list.
+            if statuses.is_empty() {
+                p.text(egui::pos2(x0, y + 13.0), Align2::LEFT_CENTER, "none yet: add one below", mono(12.0), pal.subtext);
+            }
+            let mut remove = None;
+            for (i, st) in statuses.iter().enumerate() {
+                p.circle_filled(egui::pos2(x0 + 5.0, y + 13.0), 4.5, source_color(pal, i));
+                let mut name: String = st.name.chars().take(22).collect();
+                if st.name.chars().count() > 22 {
+                    name.push('…');
+                }
+                p.text(egui::pos2(x0 + 16.0, y + 13.0), Align2::LEFT_CENTER, name, mono(12.0), pal.text);
+                let (state, col) = if st.loading {
+                    ("loading…".to_string(), pal.subtext)
+                } else if st.error.is_some() {
+                    ("can't load".to_string(), pal.red)
+                } else {
+                    (format!("{} events", st.events), pal.subtext)
+                };
+                p.text(egui::pos2(rect.right() - 60.0, y + 13.0), Align2::RIGHT_CENTER, state, mono(11.0), col);
+                let refresh = egui::Rect::from_min_size(egui::pos2(rect.right() - 56.0, y + 1.0), egui::vec2(22.0, 24.0));
+                if small_button(ui, refresh, "↻", ("refresh", i), pal.accent) {
+                    rem.refresh_links();
+                }
+                let x = egui::Rect::from_min_size(egui::pos2(rect.right() - 32.0, y + 1.0), egui::vec2(22.0, 24.0));
+                if small_button(ui, x, "×", ("remove", i), pal.red) {
+                    remove = Some(i);
+                }
+                y += 26.0;
+                if let Some(e) = &st.error {
+                    let mut e: String = e.chars().take(46).collect();
+                    if e.len() >= 46 {
+                        e.push('…');
+                    }
+                    p.text(egui::pos2(x0 + 16.0, y + 6.0), Align2::LEFT_CENTER, e, mono(10.0), pal.red);
+                    y += 16.0;
+                }
+            }
+            if statuses.is_empty() {
+                y += 26.0;
+            }
+            if let Some(i) = remove {
+                links.remove(i);
+                changed = true;
+            }
+            y += 8.0;
+            p.line_segment([egui::pos2(x0, y), egui::pos2(x0 + inner_w, y)], egui::Stroke::new(1.0, pal.surface1));
+            y += 8.0;
+
+            // Add a link.
+            p.text(egui::pos2(x0, y + 10.0), Align2::LEFT_CENTER, "add a calendar", mono(12.0), pal.text);
+            y += 22.0;
+            let field = egui::Rect::from_min_size(egui::pos2(x0, y), egui::vec2(inner_w - 50.0, 26.0));
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(field));
+            let fr = child.add_sized(
+                field.size(),
+                egui::TextEdit::singleline(&mut self.link_input)
+                    .id_salt("cal-link")
+                    .hint_text("paste a calendar link...")
+                    .font(FontId::monospace(11.0))
+                    .text_color(pal.text)
+                    .background_color(pal.surface0)
+                    .margin(egui::Margin::symmetric(6, 4)),
+            );
+            let add = egui::Rect::from_min_size(egui::pos2(field.right() + 4.0, y), egui::vec2(46.0, 26.0));
+            let ar = ui.interact(add, ui.scope_id().with("link-add"), Sense::click());
+            p.rect_filled(add, 3.0, if ar.hovered() { pal.accent } else { pal.surface1 });
+            p.text(add.center(), Align2::CENTER_CENTER, "add", mono(12.0), if ar.hovered() { pal.base } else { pal.text });
+            let enter = fr.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            if ar.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() || enter {
+                match reminders::link_problem(&self.link_input) {
+                    Some(why) => self.link_msg = Some(why),
+                    None => {
+                        let url = reminders::normalize_link(&self.link_input);
+                        if links.iter().any(|l| reminders::normalize_link(l) == url) {
+                            self.link_msg = Some("that calendar is already linked".into());
+                        } else {
+                            links.push(url);
+                            changed = true;
+                            self.link_input.clear();
+                            self.link_msg = None;
+                        }
+                    }
+                }
+            }
+            y += 30.0;
+            if let Some(m) = &self.link_msg {
+                let m: String = m.chars().take(52).collect();
+                p.text(egui::pos2(x0, y + 7.0), Align2::LEFT_CENTER, m, mono(10.0), pal.red);
+            }
+            y += 20.0;
+
+            // How to get a link: Google / iPhone tabs.
+            for (k, name) in ["Google", "iPhone / iCloud"].iter().enumerate() {
+                let w = if k == 0 { 70.0 } else { 130.0 };
+                let r = egui::Rect::from_min_size(egui::pos2(x0 + if k == 0 { 0.0 } else { 74.0 }, y), egui::vec2(w, 24.0));
+                let resp = ui.interact(r, ui.scope_id().with(("help", k)), Sense::click());
+                let on = self.help == k as u8;
+                p.rect_filled(r, 3.0, if on { pal.surface1 } else if resp.hovered() { pal.surface0 } else { pal.base });
+                p.text(r.center(), Align2::CENTER_CENTER, *name, mono(11.0), if on { pal.text } else { pal.subtext });
+                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    self.help = k as u8;
+                }
+            }
+            y += 30.0;
+            let steps: &[&str] = if self.help == 0 {
+                &[
+                    "1. calendar.google.com > gear > Settings",
+                    "2. click your calendar on the left",
+                    "3. Integrate calendar: copy the",
+                    "   \"Secret address in iCal format\"",
+                    "4. paste it above. Only you see it.",
+                ]
+            } else {
+                &[
+                    "1. iPhone Calendar app > Calendars",
+                    "2. tap (i) next to your calendar",
+                    "3. turn on Public Calendar",
+                    "4. Share Link > send it to this PC",
+                    "5. paste it above",
+                ]
+            };
+            for (k, s) in steps.iter().enumerate() {
+                p.text(egui::pos2(x0, y + 9.0 + k as f32 * 18.0), Align2::LEFT_CENTER, *s, mono(11.0), pal.subtext);
+            }
+        });
+        if changed {
+            let _ = crate::config::set_list("calendar", "links", &links);
+            rem.set_links(&links);
+        }
+        if close {
+            self.open = false;
+        }
+    }
+}
+
+/// A color per linked calendar, cycling through the theme's.
+fn source_color(pal: &Palette, i: usize) -> egui::Color32 {
+    [pal.lavender, pal.teal, pal.green, pal.yellow, pal.accent][i % 5]
+}
+
+#[derive(Default, PartialEq, Clone, Copy)]
+enum Page {
+    #[default]
+    Month,
+    Calendars,
 }
 
 /// The pop-up for a reminder going off: under the bar, in the middle, until dismissed.

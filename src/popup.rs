@@ -29,6 +29,8 @@ pub enum Action {
     EditConfig,
     /// Open the themes panel (stock themes, your own, make / import / share).
     Themes,
+    /// Open the "linked calendars" page (Google / iPhone calendar links).
+    Calendars,
     /// Open the donation page (GitHub Sponsors).
     Donate,
     Quit,
@@ -71,6 +73,12 @@ impl ContextMenu {
                 .position(|(_, a)| *a == Action::Quit)
                 .unwrap_or(items.len());
             items.insert(at, ("Themes...", Action::Themes));
+        }
+        // The bar's own menus (the ones with Quit) also lead to the linked calendars.
+        if let Some(at) = items.iter().position(|(_, a)| *a == Action::Quit)
+            && !items.iter().any(|(_, a)| *a == Action::Calendars)
+        {
+            items.insert(at, ("Calendars...", Action::Calendars));
         }
         if !items.iter().any(|(_, a)| *a == Action::Donate) {
             items.push(("Donate \u{2665}", Action::Donate));
