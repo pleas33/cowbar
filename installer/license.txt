@@ -3,9 +3,8 @@ cowbar
 
 cowbar replaces the Windows taskbar with its own bar and opens its own menu on the Windows key.
 
-To keep the Windows 11 Start menu from appearing, this setup also installs the Start Menu
-component of Open-Shell (https://github.com/Open-Shell/Open-Shell-Menu), configured to do
-nothing on its own. Uninstalling cowbar removes it again.
+Older cowbar versions also installed Open-Shell to keep the Windows 11 Start menu away. cowbar
+does that by itself now, so this setup removes that copy of Open-Shell if it finds one.
 
 While cowbar runs the Windows taskbar is hidden. It is restored when cowbar exits or is
 uninstalled.
@@ -15,29 +14,6 @@ cowbar license
 --------------
 
 Copyright (c) 2026 pleas33
-
-Permission is hereby granted, free of charge, to any person obtaining a copy of this software and
-associated documentation files (the "Software"), to deal in the Software without restriction,
-including without limitation the rights to use, copy, modify, merge, publish, distribute,
-sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all copies or
-substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT
-NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
-NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES
-OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
-CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-
-Open-Shell license (bundled component)
--------------------------------------
-
-MIT License
-
-Copyright (c) 2017-2018
 
 Permission is hereby granted, free of charge, to any person obtaining a copy of this software and
 associated documentation files (the "Software"), to deal in the Software without restriction,
