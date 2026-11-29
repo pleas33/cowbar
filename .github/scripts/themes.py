@@ -156,6 +156,20 @@ def accept():
     print(f"added themes/{tid}.cowtheme")
 
 
+def last_change(p):
+    """When the theme file was last committed (Unix time), 0 if git doesn't know."""
+    import subprocess
+
+    try:
+        out = subprocess.run(
+            ["git", "log", "-1", "--format=%ct", "--", str(p)],
+            capture_output=True, text=True, check=True,
+        ).stdout.strip()
+        return int(out) if out else 0
+    except (OSError, subprocess.CalledProcessError, ValueError):
+        return 0
+
+
 def build():
     if OUT.exists():
         shutil.rmtree(OUT)
@@ -180,8 +194,11 @@ def build():
                 "stock": tid in STOCK,
                 "colors": t["colors"],
                 "file": f"t/{p.name}",
+                "updated": last_change(p),
             }
         )
+    # Newest (most recently added or edited) first.
+    index.sort(key=lambda e: (-e["updated"], e["name"].lower()))
     if failed:
         print("broken theme files:\n  " + "\n  ".join(failed), file=sys.stderr)
         sys.exit(1)

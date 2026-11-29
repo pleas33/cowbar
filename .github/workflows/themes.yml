@@ -83,6 +83,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: main
+          # Full history: each theme's last change sorts the gallery, newest first.
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"

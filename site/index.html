@@ -256,8 +256,8 @@ grid.addEventListener("click", async e => {
 q.addEventListener("input", render);
 
 fetch("themes.json", { cache: "no-cache" }).then(r => r.json()).then(data => {
-  // Community themes first, alphabetically; stock themes last.
-  themes = data.sort((a, b) => (a.stock - b.stock) || a.name.localeCompare(b.name));
+  // Newest (most recently added or edited) first; stock themes last.
+  themes = data.sort((a, b) => (a.stock - b.stock) || ((b.updated || 0) - (a.updated || 0)) || a.name.localeCompare(b.name));
   render();
   if (location.hash) document.getElementById(decodeURIComponent(location.hash.slice(1)))?.scrollIntoView();
 }).catch(() => { grid.innerHTML = '<p class="empty">couldn\'t load the theme list.</p>'; });
