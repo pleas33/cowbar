@@ -67,14 +67,12 @@ Every one of these can be switched off in the config.
 
 ## Install
 
-Run `cowbar-setup-<version>.exe`. It installs cowbar for every user, starts it at login, and
-silently installs the Start Menu part of [Open-Shell](https://github.com/Open-Shell/Open-Shell-Menu),
-configured to do nothing on its own. That is what keeps the Windows 11 Start menu from appearing,
-which a program running outside Explorer can't fully do by itself. Uninstalling cowbar removes
-Open-Shell again and puts the Windows taskbar back.
+Run `cowbar-setup-<version>.exe`. It installs cowbar for every user and starts it at login.
+Nothing else is installed: cowbar keeps the Windows 11 Start menu away by itself. (Versions up to
+2.3.3 bundled Open-Shell for that; upgrading removes that copy.) Uninstalling cowbar puts the
+Windows taskbar back.
 
-To build the installer: install [Inno Setup 6](https://jrsoftware.org/isinfo.php), put
-`OpenShellSetup_4_4_198.exe` from Open-Shell's releases in `installer\vendor\`, run
+To build the installer: install [Inno Setup 6](https://jrsoftware.org/isinfo.php), run
 `cargo build --release`, then `iscc installer\cowbar.iss`.
 
 ## Build

@@ -8,12 +8,6 @@ on:
 permissions:
   contents: write
 
-env:
-  OPENSHELL_VERSION: 4.4.198
-  OPENSHELL_FILE: OpenShellSetup_4_4_198.exe
-  # SHA-256 of the official Open-Shell 4.4.198 setup, so a changed download fails the build.
-  OPENSHELL_SHA256: A4D2D4459DE55B5E962BA2A14F7BB794170511649138173DFA72949837B48C3F
-
 jobs:
   build:
     runs-on: windows-latest
@@ -37,14 +31,6 @@ jobs:
 
       - name: Test
         run: cargo test --release
-
-      - name: Fetch Open-Shell (bundled by the installer)
-        shell: pwsh
-        run: |
-          $out = "installer/vendor/$env:OPENSHELL_FILE"
-          Invoke-WebRequest "https://github.com/Open-Shell/Open-Shell-Menu/releases/download/v$env:OPENSHELL_VERSION/$env:OPENSHELL_FILE" -OutFile $out
-          $hash = (Get-FileHash $out -Algorithm SHA256).Hash
-          if ($hash -ne $env:OPENSHELL_SHA256) { throw "Open-Shell download hash mismatch: $hash" }
 
       - name: Build installer
         shell: pwsh

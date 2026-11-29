@@ -1,16 +1,13 @@
-; cowbar installer (Inno Setup 6). One setup for the buyer: it installs cowbar and, silently,
-; the Start Menu part of Open-Shell, configured so that Open-Shell opens NOTHING on the Win key or
-; the Start button. Open-Shell is what keeps Windows 11's own Start from appearing; cowbar's
-; keyboard hook then owns the Win key and opens cowbar's menu.
+; cowbar installer (Inno Setup 6). Installs cowbar alone: cowbar keeps Windows 11's own Start
+; menu away by itself (hotkey.rs masks the Win release, startguard.rs closes Start if it shows
+; anyway). Versions up to 2.3.3 also installed Open-Shell for that; upgrading removes that copy
+; (see RemoveBundledOpenShell), but leaves an Open-Shell the user set up themselves.
 ;
 ; Build:   iscc installer\cowbar.iss      (from the repo root, after `cargo build --release`)
 ; Output:  installer\output\cowbar-setup-<version>.exe
-;
-; Open-Shell is MIT licensed; its license ships in {app}\licenses and is shown on the license page.
 
 #define AppName "cowbar"
-#define AppVersion "2.3.3"
-#define OpenShellSetup "OpenShellSetup_4_4_198.exe"
+#define AppVersion "2.4.0"
 
 [Setup]
 AppId={{ECE7EBDC-7117-429A-B1F3-09AFF576C6CC}
@@ -26,7 +23,8 @@ Compression=lzma2
 SolidCompression=yes
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-; Open-Shell's installer needs admin rights, so the whole setup runs elevated.
+; Elevated: cowbar goes in Program Files and starts at login for every user (HKLM Run), and
+; removing an older bundled Open-Shell needs admin too.
 PrivilegesRequired=admin
 LicenseFile=license.txt
 UninstallDisplayIcon={app}\cowbar.exe
@@ -38,8 +36,10 @@ ChangesAssociations=yes
 [Files]
 Source: "..\target\release\cowbar.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}\licenses"; DestName: "cowbar-LICENSE.txt"
-Source: "vendor\OpenShell-LICENSE.txt"; DestDir: "{app}\licenses"
-Source: "vendor\{#OpenShellSetup}"; DestDir: "{tmp}"; Flags: deleteafterinstall
+
+[InstallDelete]
+; Left by versions that bundled Open-Shell.
+Type: files; Name: "{app}\licenses\OpenShell-LICENSE.txt"
 
 [Icons]
 Name: "{group}\cowbar"; Filename: "{app}\cowbar.exe"
@@ -62,45 +62,20 @@ Root: HKA; Subkey: "Software\Classes\cowbar.theme\DefaultIcon"; ValueType: strin
     ValueName: ""; ValueData: "{app}\cowbar.exe,0"
 Root: HKA; Subkey: "Software\Classes\cowbar.theme\shell\open\command"; ValueType: string; \
     ValueName: ""; ValueData: """{app}\cowbar.exe"" --install-theme ""%1"""
-; Open-Shell must open NOTHING: that is what keeps Windows 11's own Start menu from appearing,
-; and cowbar's keyboard hook then owns the Win key. 0 = Nothing, 1 = Open-Shell's own menu,
-; 2 = Windows' Start (from Open-Shell's SettingsUI.cpp radio order).
-;
-; HKLM\SOFTWARE\OpenShell\StartMenu is Open-Shell's machine-wide key (confirmed by its
-; maintainer in Open-Shell-Menu issue #175); the "_Default" suffix for defaults is only a user
-; report, so both spellings are written. The per-user copy below covers the account that runs
-; the installer, whose settings would otherwise override these defaults.
-Root: HKLM; Subkey: "Software\OpenShell\StartMenu"; ValueType: dword; ValueName: "WinKey"; \
-    ValueData: 0; Flags: uninsdeletevalue
-Root: HKLM; Subkey: "Software\OpenShell\StartMenu"; ValueType: dword; ValueName: "WinKey_Default"; \
-    ValueData: 0; Flags: uninsdeletevalue
-Root: HKLM; Subkey: "Software\OpenShell\StartMenu"; ValueType: dword; ValueName: "MouseClick"; \
-    ValueData: 0; Flags: uninsdeletevalue
-Root: HKLM; Subkey: "Software\OpenShell\StartMenu"; ValueType: dword; \
-    ValueName: "MouseClick_Default"; ValueData: 0; Flags: uninsdeletevalue
-Root: HKLM; Subkey: "Software\OpenShell\StartMenu"; ValueType: dword; ValueName: "ShiftWin"; \
-    ValueData: 0; Flags: uninsdeletevalue
-Root: HKLM; Subkey: "Software\OpenShell\StartMenu"; ValueType: dword; ValueName: "ShiftClick"; \
-    ValueData: 0; Flags: uninsdeletevalue
 
 [Run]
-; Open-Shell first, silently, Start Menu component only.
-Filename: "{tmp}\{#OpenShellSetup}"; Parameters: "/qn ADDLOCAL=StartMenu"; \
-    StatusMsg: "Installing the Start menu blocker (Open-Shell)..."; Flags: waituntilterminated
 Filename: "{app}\cowbar.exe"; Description: "Start cowbar now"; \
     Flags: nowait postinstall skipifsilent runasoriginaluser
 ; A silent install is cowbar updating itself: start the new version straight away.
 Filename: "{app}\cowbar.exe"; Flags: nowait runasoriginaluser; Check: WizardSilent
 
 [UninstallRun]
-; Stop cowbar so it puts the Windows taskbar back, then remove Open-Shell.
+; Stop cowbar so it puts the Windows taskbar back.
 Filename: "{sys}\taskkill.exe"; Parameters: "/IM cowbar.exe"; Flags: runhidden; \
     RunOnceId: "StopCowbar"
 ; Give back the user's own Windows accent color and light/dark mode (bar.match_windows).
 Filename: "{app}\cowbar.exe"; Parameters: "--restore-colors"; \
     Flags: runhidden waituntilterminated; RunOnceId: "RestoreColors"
-Filename: "{sys}\msiexec.exe"; Parameters: "/x {code:OpenShellProductCode} /qn"; \
-    Flags: runhidden waituntilterminated; Check: OpenShellInstalled; RunOnceId: "RemoveOpenShell"
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}"
@@ -138,45 +113,41 @@ begin
       end;
 end;
 
-function OpenShellInstalled: Boolean;
+// cowbar 2.3.3 and older installed Open-Shell set to open NOTHING on the Win key (WinKey = 0 in
+// its machine-wide key). Nobody sets that up on purpose, so it marks the copy as ours. An
+// Open-Shell the user installed for its own menu has another value and is left alone.
+function BundledOpenShell(var Code: String): Boolean;
+var
+  WinKey: Cardinal;
+begin
+  Result := FindOpenShellCode(Code)
+    and RegQueryDWordValue(HKLM64, 'Software\OpenShell\StartMenu', 'WinKey', WinKey)
+    and (WinKey = 0);
+end;
+
+procedure RemoveBundledOpenShell;
 var
   Code: String;
+  ResultCode: Integer;
 begin
-  Result := FindOpenShellCode(Code);
-end;
-
-function OpenShellProductCode(Param: String): String;
-begin
-  if not FindOpenShellCode(Result) then
-    Result := '';
-end;
-
-// Per-user Open-Shell settings for the account running Setup (a user's own settings override the
-// machine-wide defaults above). Setup is elevated, so HKCU here is the hive of the account that
-// approved the UAC prompt, which is the buyer in the normal case.
-procedure SetOpenShellUserSettings;
-var
-  Key: String;
-begin
-  Key := 'Software\OpenShell\StartMenu\Settings';
-  RegWriteDWordValue(HKCU, Key, 'WinKey', 0);
-  RegWriteDWordValue(HKCU, Key, 'MouseClick', 0);
-  RegWriteDWordValue(HKCU, Key, 'ShiftWin', 0);
-  RegWriteDWordValue(HKCU, Key, 'ShiftClick', 0);
-  // cowbar's own "start with Windows" toggle writes a per-user Run entry. The machine-wide one
-  // above replaces it; leaving both would start cowbar twice at login.
-  RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'cowbar');
+  if not BundledOpenShell(Code) then
+    Exit;
+  WizardForm.StatusLabel.Caption := 'Removing Open-Shell (cowbar no longer needs it)...';
+  Exec(ExpandConstant('{sys}\msiexec.exe'), '/x ' + Code + ' /qn /norestart', '', SW_HIDE,
+    ewWaitUntilTerminated, ResultCode);
+  // The settings older setups wrote for it.
+  RegDeleteKeyIncludingSubkeys(HKLM64, 'Software\OpenShell\StartMenu');
+  RegDeleteKeyIncludingSubkeys(HKCU, 'Software\OpenShell\StartMenu\Settings');
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssPostInstall then
-    SetOpenShellUserSettings;
-end;
-
-// Leave Open-Shell's settings alone on uninstall unless we're also removing Open-Shell.
-procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
-begin
-  if CurUninstallStep = usPostUninstall then
-    RegDeleteKeyIncludingSubkeys(HKCU, 'Software\OpenShell\StartMenu\Settings');
+  begin
+    RemoveBundledOpenShell;
+    // cowbar's own "start with Windows" toggle writes a per-user Run entry. The machine-wide one
+    // above replaces it; leaving both would start cowbar twice at login. (Setup is elevated, so
+    // HKCU is the account that approved the UAC prompt.)
+    RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'cowbar');
+  end;
 end;

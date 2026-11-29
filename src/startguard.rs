@@ -25,8 +25,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::PWSTR;
 
-/// A Win press this recent (ms) makes a Start window that appears now cowbar's business.
-const WIN_WINDOW_MS: u64 = 1500;
+/// A Win press this recent (ms) makes a Start window that appears now cowbar's business. Start
+/// can take over 2 s to show when its host was idle (seen on Windows 11 25H2).
+const WIN_WINDOW_MS: u64 = 4000;
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
 /// The last ordinary (non-shell) window that had the foreground, to hand it back.
@@ -118,11 +119,15 @@ unsafe extern "system" fn on_foreground(
     }
     let win = crate::hotkey::last_win_down_ms();
     let since = (win != 0).then(|| crate::hotkey::now_ms().saturating_sub(win));
-    if !should_dismiss(
-        ENABLED.load(Ordering::Relaxed),
-        MENU_OPEN.load(Ordering::Relaxed),
-        since,
-    ) {
+    let (enabled, menu_open) = (ENABLED.load(Ordering::Relaxed), MENU_OPEN.load(Ordering::Relaxed));
+    let dismiss = should_dismiss(enabled, menu_open, since);
+    if std::env::var_os("COWBAR_DEBUG").is_some() {
+        eprintln!(
+            "cowbar: start guard: start/search came forward (pid {pid}) enabled={enabled} \
+             menu_open={menu_open} ms_since_win={since:?} -> dismiss={dismiss}"
+        );
+    }
+    if !dismiss {
         return;
     }
     if std::env::var_os("COWBAR_DEBUG").is_some() {

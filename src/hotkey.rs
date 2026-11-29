@@ -3,12 +3,20 @@
 //!   Win+1 .. Win+9   focus the Nth app icon on the bar (cowbar's order, not Windows')
 //!   Win+Ctrl+1..9    go to desktop N
 //!   Win+Ctrl+T       new desktop
-//! It can also stop a lone Win tap from opening the Windows Start menu.
+//! It can also stop a lone Win tap from opening the Windows Start menu (`block_start`).
 //!
-//! Two rules keep this from misbehaving:
-//!  * "Is Win held?" is read from the OS on every key press, never remembered. A remembered flag
-//!    goes stale whenever a Win release is missed (Win+L, an elevated window in focus, ...), and
-//!    then a lone Space would open the menu.
+//! Blocking Start: Windows never sees the Win key unless it's needed. The physical Win press is
+//! swallowed. If another key follows while Win is held (Win+E, Win+Shift+S, ...), a Win press is
+//! replayed to Windows just before that key, so every Windows shortcut still works. A lone tap
+//! is swallowed whole and opens cowbar's menu: Windows saw nothing, so Start can't open. (Masking
+//! the release with a dummy key, the older approach, doesn't fool Windows 11 25H2.) Win+L is
+//! the one shortcut Windows ignores when replayed, so cowbar locks the PC itself.
+//!
+//! Rules that keep this from misbehaving:
+//!  * "Is Win held?" comes from the OS whenever Windows has seen the press. A swallowed press is
+//!    invisible to the OS, so it is tracked here, but only trusted while Win keeps auto-repeating
+//!    (or a cowbar combo key does): a missed release (an elevated window in focus, ...) expires
+//!    after `WIN_STALE_MS` instead of turning the next keys typed into Win shortcuts.
 //!  * The hook callback never injects keys itself. It only decides, and hands any key injection to
 //!    a worker thread, so the callback returns at once and Windows never times the hook out.
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -40,6 +48,14 @@ const VK_SPACE_: u32 = 0x20;
 /// Longest gap between two key-repeat events of a held Space. Longer means a new press.
 const SPACE_REPEAT_MS: u64 = 1200;
 const VK_W_: u32 = 0x57;
+const VK_L_: u32 = 0x4C;
+/// A swallowed Win press with no Win auto-repeat (or cowbar combo key) for this long counts as
+/// released: its release was missed. Windows' longest key-repeat delay is 1 s.
+const WIN_STALE_MS: u64 = 1500;
+
+fn is_win(vk: u32) -> bool {
+    vk == 0x5B || vk == 0x5C
+}
 
 // ---------------------------------------------------------------------------------------------
 // Pure decision logic (unit tested below). No Windows calls in here.
@@ -67,6 +83,22 @@ struct State {
     other: bool,
     app_bits: u16,
     desk_bits: u16,
+    /// The physical Win press was swallowed: Windows doesn't know Win is down.
+    win_swallowed: bool,
+    /// Which Win key (left/right) was swallowed, to replay the same one.
+    win_vk: u32,
+    /// Last sign of life of the swallowed press (its auto-repeat, or a cowbar combo key), in
+    /// `Ev::t` time.
+    win_at: u64,
+    /// A Win press was replayed to Windows for a combo during this press.
+    replayed: bool,
+}
+
+impl State {
+    /// A swallowed Win press that still looks held.
+    fn tracked_win(&self, t: u64) -> bool {
+        self.win_swallowed && t.saturating_sub(self.win_at) <= WIN_STALE_MS
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -86,6 +118,11 @@ enum Verdict {
     Swallow,
     /// Inject a mask key press (so Start doesn't open), then let the real Win release through.
     MaskThenPass,
+    /// Swallow this key; inject a press of this Win key, then this key's own press, so Windows
+    /// sees the combo.
+    ReplayWin(u16),
+    /// Swallow this key and lock the PC (Win+L while Windows doesn't know Win is down).
+    Lock,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -108,35 +145,81 @@ fn digit(vk: u32) -> Option<u8> {
     }
 }
 
-fn decide(st: &mut State, cfg: Cfg, ev: Ev) -> Decision {
-    let pass = Decision {
-        verdict: Verdict::Pass,
-        cmd: None,
-    };
-    let swallow = Decision {
-        verdict: Verdict::Swallow,
-        cmd: None,
-    };
+/// A new Win press (not auto-repeat of one already down).
+fn fresh_win_press(st: &State, ev: &Ev) -> bool {
+    is_win(ev.vk) && ev.down && !ev.win_held && !st.tracked_win(ev.t)
+}
 
-    if ev.vk == 0x5B || ev.vk == 0x5C {
+fn decide(st: &mut State, cfg: Cfg, ev: Ev) -> Decision {
+    let pass = Decision { verdict: Verdict::Pass, cmd: None };
+    let swallow = Decision { verdict: Verdict::Swallow, cmd: None };
+
+    if is_win(ev.vk) {
         if ev.down {
-            return pass;
+            if fresh_win_press(st, &ev) {
+                *st = State::default();
+            }
+            // Windows already knows Win is down (replayed for a combo, or block_start is off):
+            // its auto-repeat is Windows' business too.
+            if !cfg.block_start || ev.win_held {
+                return pass;
+            }
+            st.win_swallowed = true;
+            st.win_vk = ev.vk;
+            st.win_at = ev.t;
+            return swallow;
         }
-        let need_mask = st.swallowed_any || cfg.block_start;
-        // A lone Win tap is cowbar's menu when it owns the Win key: nothing else was pressed
-        // between the Win press and this release.
+        // The release. A lone Win tap is cowbar's menu when it owns the Win key: nothing else
+        // was pressed between the Win press and this release.
         let lone = cfg.block_start && !st.swallowed_any && !st.other;
+        let (swallowed_any, replayed) = (st.swallowed_any, st.replayed);
         *st = State::default();
-        let verdict = if need_mask {
+        // `ev.win_held` on a release: whether Windows has the key down (the OS key state is
+        // updated after this hook runs).
+        let verdict = if !ev.win_held {
+            // Windows never saw this press: the release must not reach it either.
+            if cfg.block_start { Verdict::Swallow } else { Verdict::Pass }
+        } else if replayed {
+            // Windows saw Win + another key: a combo, so the release can't open Start.
+            Verdict::Pass
+        } else if swallowed_any || cfg.block_start {
+            // Windows saw the press with nothing after it (block_start off with a cowbar combo,
+            // or the hook missed the press): mask the release.
             Verdict::MaskThenPass
         } else {
             Verdict::Pass
         };
-        return Decision {
-            verdict,
-            cmd: lone.then_some(Cmd::Menu),
-        };
+        return Decision { verdict, cmd: lone.then_some(Cmd::Menu) };
     }
+
+    // Any other key, while a swallowed Win press may be held.
+    let tracked = st.tracked_win(ev.t);
+    if tracked && ev.down && ev.vk == VK_L_ && !ev.ctrl && !ev.shift_or_alt {
+        // Win+L. The lock screen eats the releases, so forget this press now.
+        *st = State::default();
+        return Decision { verdict: Verdict::Lock, cmd: None };
+    }
+    let mut d = decide_keys(st, cfg, Ev { win_held: ev.win_held || tracked, ..ev });
+    if tracked {
+        match d.verdict {
+            // A cowbar combo key (or its auto-repeat) is a sign Win is still held.
+            Verdict::Swallow => st.win_at = ev.t,
+            // A Windows combo: give Windows its Win press first.
+            Verdict::Pass if ev.down => {
+                d.verdict = Verdict::ReplayWin(st.win_vk as u16);
+                st.win_swallowed = false;
+                st.replayed = true;
+            }
+            _ => {}
+        }
+    }
+    d
+}
+
+/// Keys other than Win: cowbar's own Win combos, and the bookkeeping of what was swallowed.
+fn decide_keys(st: &mut State, cfg: Cfg, ev: Ev) -> Decision {
+    let pass = Decision { verdict: Verdict::Pass, cmd: None };
+    let swallow = Decision { verdict: Verdict::Swallow, cmd: None };
 
     // Any other key going down while Win is held makes this a combo, not a lone tap.
     if ev.down && ev.win_held {
@@ -371,9 +454,22 @@ static STATE: Mutex<State> = Mutex::new(State {
     other: false,
     app_bits: 0,
     desk_bits: 0,
+    win_swallowed: false,
+    win_vk: 0,
+    win_at: 0,
+    replayed: false,
 });
 static CTX: OnceLock<eframe::egui::Context> = OnceLock::new();
-static INJECT: OnceLock<Sender<u16>> = OnceLock::new();
+
+/// Work for the injection thread (the hook callback never injects or blocks itself).
+enum Inject {
+    /// Mask key, then this Win key's release.
+    MaskedWinUp(u16),
+    /// Press this Win key, then press `vk` (with its scan code and extended flag).
+    Replay { win: u16, vk: u16, scan: u16, ext: bool },
+    Lock,
+}
+static INJECT: OnceLock<Sender<Inject>> = OnceLock::new();
 static WAKE: OnceLock<Sender<()>> = OnceLock::new();
 
 pub fn configure(win_space: bool, block_start: bool, app_keys: bool, desktop_keys: bool) {
@@ -438,6 +534,10 @@ fn wake_ui() {
 }
 
 fn key_input(vk: u16, up: bool, extended: bool) -> INPUT {
+    key_input_scan(vk, 0, up, extended)
+}
+
+fn key_input_scan(vk: u16, scan: u16, up: bool, extended: bool) -> INPUT {
     let mut flags = KEYBD_EVENT_FLAGS(0);
     if up {
         flags |= KEYEVENTF_KEYUP;
@@ -450,7 +550,7 @@ fn key_input(vk: u16, up: bool, extended: bool) -> INPUT {
         Anonymous: INPUT_0 {
             ki: KEYBDINPUT {
                 wVk: VIRTUAL_KEY(vk),
-                wScan: 0,
+                wScan: scan,
                 dwFlags: flags,
                 time: 0,
                 dwExtraInfo: MAGIC,
@@ -471,10 +571,19 @@ fn send_masked_win_up(win_vk: u16) {
     }
 }
 
-/// Hand a masked Win release to the worker. False if the worker is gone, in which case the
-/// caller must let the real key through, or Win would stay stuck down.
-fn queue_masked_win_up(win_vk: u16) -> bool {
-    INJECT.get().is_some_and(|tx| tx.send(win_vk).is_ok())
+/// Win down, then the combo key down, in one SendInput call so nothing lands between them.
+/// Both releases are the user's real ones, which the hook lets through.
+fn send_replay(win: u16, vk: u16, scan: u16, ext: bool) {
+    let inputs = [key_input(win, false, true), key_input_scan(vk, scan, false, ext)];
+    unsafe {
+        SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
+    }
+}
+
+/// Hand work to the injection thread. False if it's gone, in which case the caller must let the
+/// real key through (or Win would stay stuck down, or the key would vanish).
+fn queue(job: Inject) -> bool {
+    INJECT.get().is_some_and(|tx| tx.send(job).is_ok())
 }
 
 pub fn start(ctx: eframe::egui::Context) {
@@ -487,11 +596,17 @@ pub fn start(ctx: eframe::egui::Context) {
     );
 
     start_media_worker();
-    let (tx, rx) = channel::<u16>();
+    let (tx, rx) = channel::<Inject>();
     let _ = INJECT.set(tx);
     std::thread::spawn(move || {
-        for win_vk in rx {
-            send_masked_win_up(win_vk);
+        for job in rx {
+            match job {
+                Inject::MaskedWinUp(win_vk) => send_masked_win_up(win_vk),
+                Inject::Replay { win, vk, scan, ext } => send_replay(win, vk, scan, ext),
+                Inject::Lock => unsafe {
+                    let _ = windows::Win32::System::Shutdown::LockWorkStation();
+                },
+            }
         }
     });
 
@@ -556,13 +671,13 @@ unsafe extern "system" fn proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                     shift_or_alt: held(VK_SHIFT.0) || held(VK_MENU.0),
                     t: k.time as u64,
                 };
-                if down && matches!(ev.vk, 0x5B | 0x5C) && !ev.win_held {
-                    WIN_DOWN_MS.store(now_ms(), Ordering::Relaxed);
-                }
                 let (d, lone_win) = {
                     let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
+                    if fresh_win_press(&st, &ev) {
+                        WIN_DOWN_MS.store(now_ms(), Ordering::Relaxed);
+                    }
                     // A Win release with nothing pressed in between (decide resets the state).
-                    let lone = !ev.down && matches!(ev.vk, 0x5B | 0x5C) && !st.other && !st.swallowed_any;
+                    let lone = !ev.down && is_win(ev.vk) && !st.other && !st.swallowed_any;
                     (decide(&mut st, cfg, ev), lone)
                 };
                 if lone_win {
@@ -582,8 +697,26 @@ unsafe extern "system" fn proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                     Verdict::Pass => {}
                     Verdict::Swallow => return LRESULT(1),
                     Verdict::MaskThenPass => {
-                        if queue_masked_win_up(k.vkCode as u16) {
+                        if queue(Inject::MaskedWinUp(k.vkCode as u16)) {
                             debug("masked a Win release");
+                            return LRESULT(1);
+                        }
+                    }
+                    Verdict::ReplayWin(win) => {
+                        let job = Inject::Replay {
+                            win,
+                            vk: k.vkCode as u16,
+                            scan: k.scanCode as u16,
+                            ext: k.flags.0 & 1 != 0, // LLKHF_EXTENDED
+                        };
+                        if queue(job) {
+                            debug(&format!("replayed Win for vk={:#x}", k.vkCode));
+                            return LRESULT(1);
+                        }
+                    }
+                    Verdict::Lock => {
+                        if queue(Inject::Lock) {
+                            debug("Win+L: locking");
                             return LRESULT(1);
                         }
                     }
@@ -623,56 +756,120 @@ mod tests {
         }
     }
 
+    fn at(mut e: Ev, t: u64) -> Ev {
+        e.t = t;
+        e
+    }
+
+    // In these, `win_held` is what the OS believes: false while cowbar has swallowed the press.
+
     #[test]
-    fn lone_win_tap_is_masked_when_start_is_blocked() {
+    fn a_lone_win_tap_never_reaches_windows_and_opens_the_cowbar_menu() {
         let mut st = State::default();
-        assert_eq!(
-            decide(&mut st, cfg(true), ev(LWIN, true, true, false)).verdict,
-            Verdict::Pass
-        );
-        assert_eq!(
-            decide(&mut st, cfg(true), ev(LWIN, false, false, false)).verdict,
-            Verdict::MaskThenPass
-        );
+        let down = decide(&mut st, cfg(true), ev(LWIN, true, false, false));
+        assert_eq!((down.verdict, down.cmd), (Verdict::Swallow, None));
+        let up = decide(&mut st, cfg(true), ev(LWIN, false, false, false));
+        assert_eq!((up.verdict, up.cmd), (Verdict::Swallow, Some(Cmd::Menu)));
     }
 
     #[test]
-    fn lone_win_tap_opens_the_cowbar_menu() {
+    fn win_auto_repeat_stays_swallowed() {
         let mut st = State::default();
-        decide(&mut st, cfg(true), ev(LWIN, true, true, false));
+        decide(&mut st, cfg(true), at(ev(LWIN, true, false, false), 0));
+        assert!(!fresh_win_press(&st, &at(ev(LWIN, true, false, false), 500)));
+        let rep = decide(&mut st, cfg(true), at(ev(LWIN, true, false, false), 500));
+        assert_eq!((rep.verdict, rep.cmd), (Verdict::Swallow, None));
+        let up = decide(&mut st, cfg(true), at(ev(LWIN, false, false, false), 900));
+        assert_eq!((up.verdict, up.cmd), (Verdict::Swallow, Some(Cmd::Menu)));
+    }
+
+    #[test]
+    fn a_windows_shortcut_gets_its_win_press_replayed() {
+        let mut st = State::default();
+        decide(&mut st, cfg(true), ev(LWIN, true, false, false));
+        // Win+E: Windows must see Win go down just before E.
+        let e = decide(&mut st, cfg(true), ev(E, true, false, false));
+        assert_eq!((e.verdict, e.cmd), (Verdict::ReplayWin(LWIN as u16), None));
+        // From here Windows knows Win is down (the replay), so the rest passes through.
+        assert_eq!(decide(&mut st, cfg(true), ev(E, false, true, false)).verdict, Verdict::Pass);
+        let up = decide(&mut st, cfg(true), ev(LWIN, false, true, false));
+        assert_eq!((up.verdict, up.cmd), (Verdict::Pass, None));
+    }
+
+    #[test]
+    fn the_right_win_key_is_replayed_as_itself() {
+        const RWIN: u32 = 0x5C;
+        let mut st = State::default();
+        decide(&mut st, cfg(true), ev(RWIN, true, false, false));
+        let d = decide(&mut st, cfg(true), ev(E, true, false, false));
+        assert_eq!(d.verdict, Verdict::ReplayWin(RWIN as u16));
+    }
+
+    #[test]
+    fn win_l_locks_and_forgets_the_press() {
+        const L: u32 = 0x4C;
+        let mut st = State::default();
+        decide(&mut st, cfg(true), ev(LWIN, true, false, false));
+        assert_eq!(decide(&mut st, cfg(true), ev(L, true, false, false)).verdict, Verdict::Lock);
+        // The lock screen ate the releases. Back at the desktop, plain typing is plain typing.
+        let d = decide(&mut st, cfg(true), ev(E, true, false, false));
+        assert_eq!((d.verdict, d.cmd), (Verdict::Pass, None));
+    }
+
+    #[test]
+    fn a_missed_win_release_expires_instead_of_making_typing_into_shortcuts() {
+        let mut st = State::default();
+        decide(&mut st, cfg(true), at(ev(LWIN, true, false, false), 0));
+        // No auto-repeat, no release: the release was missed. Later typing is just typing.
+        let d = decide(&mut st, cfg(true), at(ev(E, true, false, false), WIN_STALE_MS + 1));
+        assert_eq!(d.verdict, Verdict::Pass);
+        // And the next Win press is a fresh one.
+        assert!(fresh_win_press(&st, &at(ev(LWIN, true, false, false), WIN_STALE_MS + 2)));
+    }
+
+    #[test]
+    fn win_space_while_swallowed_opens_the_menu_once() {
+        let mut st = State::default();
+        decide(&mut st, cfg(true), ev(LWIN, true, false, false));
+        let down = decide(&mut st, cfg(true), ev(SPACE, true, false, false));
+        assert_eq!((down.verdict, down.cmd), (Verdict::Swallow, Some(Cmd::Menu)));
+        decide(&mut st, cfg(true), ev(SPACE, false, false, false));
+        // Windows saw nothing at all; the Win release must not toggle the menu again.
         let up = decide(&mut st, cfg(true), ev(LWIN, false, false, false));
+        assert_eq!((up.verdict, up.cmd), (Verdict::Swallow, None));
+    }
+
+    #[test]
+    fn holding_a_cowbar_combo_keeps_the_win_press_alive() {
+        let mut st = State::default();
+        decide(&mut st, cfg(true), at(ev(LWIN, true, false, false), 0));
+        // Win+2 held: the 2 auto-repeats, Win doesn't.
+        decide(&mut st, cfg(true), at(ev(0x32, true, false, false), 100));
+        decide(&mut st, cfg(true), at(ev(0x32, true, false, false), 1200));
+        decide(&mut st, cfg(true), at(ev(0x32, false, false, false), 2000));
+        // Win+E right after still counts as a Win combo.
+        let d = decide(&mut st, cfg(true), at(ev(E, true, false, false), 2400));
+        assert_eq!(d.verdict, Verdict::ReplayWin(LWIN as u16));
+    }
+
+    #[test]
+    fn if_windows_saw_the_press_anyway_the_release_is_masked() {
+        // The hook missed the press (Windows timed it out), so Windows has Win down.
+        let mut st = State::default();
+        let up = decide(&mut st, cfg(true), ev(LWIN, false, true, false));
         assert_eq!((up.verdict, up.cmd), (Verdict::MaskThenPass, Some(Cmd::Menu)));
     }
 
     #[test]
-    fn win_combos_are_not_a_lone_tap() {
+    fn with_block_start_off_the_win_key_belongs_to_windows() {
         let mut st = State::default();
-        // Win+E goes to Windows; releasing Win afterwards must not also open the menu.
-        decide(&mut st, cfg(true), ev(LWIN, true, true, false));
-        decide(&mut st, cfg(true), ev(E, true, true, false));
-        decide(&mut st, cfg(true), ev(E, false, true, false));
-        assert_eq!(decide(&mut st, cfg(true), ev(LWIN, false, false, false)).cmd, None);
-        // Win+Space already opened the menu; its Win release must not toggle it again.
-        decide(&mut st, cfg(true), ev(LWIN, true, true, false));
-        assert_eq!(
-            decide(&mut st, cfg(true), ev(SPACE, true, true, false)).cmd,
-            Some(Cmd::Menu)
-        );
-        decide(&mut st, cfg(true), ev(SPACE, false, true, false));
-        assert_eq!(decide(&mut st, cfg(true), ev(LWIN, false, false, false)).cmd, None);
-        // With block_start off a lone tap belongs to Windows.
-        decide(&mut st, cfg(false), ev(LWIN, true, true, false));
-        assert_eq!(decide(&mut st, cfg(false), ev(LWIN, false, false, false)).cmd, None);
-    }
-
-    #[test]
-    fn lone_win_tap_is_untouched_when_start_is_not_blocked() {
-        let mut st = State::default();
-        decide(&mut st, cfg(false), ev(LWIN, true, true, false));
-        assert_eq!(
-            decide(&mut st, cfg(false), ev(LWIN, false, false, false)).verdict,
-            Verdict::Pass
-        );
+        let down = decide(&mut st, cfg(false), ev(LWIN, true, false, false));
+        assert_eq!(down.verdict, Verdict::Pass);
+        let up = decide(&mut st, cfg(false), ev(LWIN, false, true, false));
+        assert_eq!((up.verdict, up.cmd), (Verdict::Pass, None));
+        // And Win+E is not replayed: Windows has Win already.
+        decide(&mut st, cfg(false), ev(LWIN, true, false, false));
+        assert_eq!(decide(&mut st, cfg(false), ev(E, true, true, false)).verdict, Verdict::Pass);
     }
 
     #[test]
@@ -701,7 +898,7 @@ mod tests {
     #[test]
     fn win_space_opens_the_menu_and_swallows_both_edges() {
         let mut st = State::default();
-        decide(&mut st, cfg(false), ev(LWIN, true, true, false));
+        decide(&mut st, cfg(false), ev(LWIN, true, false, false));
         let down = decide(&mut st, cfg(false), ev(SPACE, true, true, false));
         assert_eq!(
             (down.verdict, down.cmd),
@@ -714,7 +911,7 @@ mod tests {
         // Windows never saw a key between Win down and up, so the release must be masked
         // even though block_start is off.
         assert_eq!(
-            decide(&mut st, cfg(false), ev(LWIN, false, false, false)).verdict,
+            decide(&mut st, cfg(false), ev(LWIN, false, true, false)).verdict,
             Verdict::MaskThenPass
         );
     }
@@ -722,10 +919,6 @@ mod tests {
     #[test]
     fn a_space_whose_release_was_lost_does_not_swallow_the_next_press() {
         let mut st = State::default();
-        let at = |mut e: Ev, t: u64| {
-            e.t = t;
-            e
-        };
         let first = decide(&mut st, cfg(true), at(ev(SPACE, true, true, false), 1000));
         assert_eq!(first.cmd, Some(Cmd::Menu));
         // The Space release never arrived. A new Win+Space a few seconds later is a new press.
