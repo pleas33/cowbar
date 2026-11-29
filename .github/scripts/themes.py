@@ -33,6 +33,11 @@ FIELDS = [
     ("teal", "volume"),
     ("lavender", "extra"),
 ]
+# Newer slots a theme may leave out (cowbar works them out from the others).
+OPTIONAL = [
+    ("attention", "apps wanting attention"),
+    ("icons", "app icons (themed icons)"),
+]
 HEX = re.compile(r"^#?[0-9a-fA-F]{6}$")
 STOCK = {"catppuccin-mocha", "catppuccin-latte", "gruvbox", "nord", "tokyo-night"}
 
@@ -70,7 +75,7 @@ def parse(text):
     colors = data.get("colors", {})
     if not isinstance(colors, dict):
         raise Bad("[colors] must be a table")
-    unknown = set(colors) - {f for f, _ in FIELDS}
+    unknown = set(colors) - {f for f, _ in FIELDS + OPTIONAL}
     if unknown:
         raise Bad(f"not color slots: {', '.join(sorted(unknown))}")
     out = {}
@@ -78,6 +83,13 @@ def parse(text):
         v = colors.get(f)
         if v is None:
             raise Bad(f"colors.{f} is missing (gallery themes list all 12 colors)")
+        if not isinstance(v, str) or not HEX.match(v.strip()):
+            raise Bad(f"colors.{f} is not a #rrggbb color")
+        out[f] = "#" + v.strip().lstrip("#").lower()
+    for f, _ in OPTIONAL:
+        v = colors.get(f)
+        if v is None:
+            continue
         if not isinstance(v, str) or not HEX.match(v.strip()):
             raise Bad(f"colors.{f} is not a #rrggbb color")
         out[f] = "#" + v.strip().lstrip("#").lower()
@@ -96,6 +108,9 @@ def render(t, shared_by=None):
     lines += ["", "[colors]"]
     for f, what in FIELDS:
         lines.append(f'{f:<9}= "{t["colors"][f]}"   # {what}')
+    for f, what in OPTIONAL:
+        if f in t["colors"]:
+            lines.append(f'{f:<9}= "{t["colors"][f]}"   # {what}')
     return "\n".join(lines) + "\n"
 
 
