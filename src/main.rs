@@ -5,6 +5,7 @@ mod appvol;
 mod audio;
 mod config;
 mod fullscreen;
+mod gfx;
 mod health;
 mod hotkey;
 mod media;
@@ -1429,6 +1430,7 @@ impl eframe::App for Cowbar {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         health::beat();
+        gfx::frame();
         self.adopt_snapshot(&ctx);
         if let Some(e) = self.audio_errors.lock().ok().and_then(|mut g| g.take()) {
             self.cfg_error = Some(e);
@@ -1687,19 +1689,21 @@ fn main() -> eframe::Result<()> {
         return Ok(());
     }
 
+    // `cowbar --after <pid>`: a copy whose graphics setup didn't work restarted us; let it go.
+    if args.get(1).map(String::as_str) == Some("--after")
+        && let Some(pid) = args.get(2).and_then(|s| s.parse().ok())
+    {
+        gfx::wait_for(pid);
+    }
+
     // One bar at a time: two copies fight over the screen edges and the Win key, and freeze.
     if !single_instance() {
         already_running_box();
         return Ok(());
     }
 
-    // Graphics: DirectX 12 (which Windows can always provide, in software if need be), then
-    // OpenGL. Never Vulkan: on some drivers (seen on an AMD RX 7900 XT) every cowbar window stays
-    // blank white with it. Setting WGPU_BACKEND yourself still overrides this.
-    if std::env::var_os("WGPU_BACKEND").is_none() {
-        // SAFETY: nothing else is running yet; this is the first thing main does after args.
-        unsafe { std::env::set_var("WGPU_BACKEND", "dx12,gl") };
-    }
+    // Graphics: the setup that works on this PC (see gfx.rs), on trial until the bar draws.
+    let profile = gfx::choose();
 
     // Safety net: restore the native taskbar even if we panic.
     let default_hook = std::panic::take_hook();
@@ -1709,17 +1713,15 @@ fn main() -> eframe::Result<()> {
     }));
     appbar::install_ctrl_handler();
 
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_decorations(false)
-            .with_resizable(false)
-            .with_minimize_button(false)
-            .with_maximize_button(false)
-            .with_taskbar(false)
-            .with_always_on_top()
-            .with_inner_size([800.0, 36.0]),
-        ..Default::default()
-    };
+    let viewport = egui::ViewportBuilder::default()
+        .with_decorations(false)
+        .with_resizable(false)
+        .with_minimize_button(false)
+        .with_maximize_button(false)
+        .with_taskbar(false)
+        .with_always_on_top()
+        .with_inner_size([800.0, 36.0]);
+    let options = gfx::native_options(profile, viewport);
     let result = eframe::run_native(
         "cowbar",
         options,
@@ -1727,5 +1729,13 @@ fn main() -> eframe::Result<()> {
     );
     appbar::restore_taskbar();
     winstyle::reset_title_bars();
+    match &result {
+        Ok(()) => gfx::clean_exit(),
+        // The graphics setup failed outright (no such GPU, driver error): the next one.
+        Err(e) => {
+            eprintln!("cowbar: graphics setup '{}' failed: {e}", profile.describe());
+            gfx::failed();
+        }
+    }
     result
 }

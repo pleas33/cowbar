@@ -98,6 +98,7 @@ fn write_report(silent_for: Duration) {
         silent_for.as_secs_f32()
     );
     let _ = writeln!(out, "time: {}", chrono::Local::now().to_rfc3339());
+    let _ = writeln!(out, "graphics: {}", crate::gfx::current().describe());
     let _ = writeln!(out, "\nUI thread stack (innermost first):");
     match ui_stack() {
         Ok(frames) => {
