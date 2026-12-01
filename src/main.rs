@@ -1799,6 +1799,7 @@ impl eframe::App for Cowbar {
         let primary_h = self.bar_h_px(self.mons[0]);
         let menu_h = self.bar_h_px(self.menu.mon);
         self.menu.show_account = cfg.launcher.show_account;
+        self.menu.newest_first = cfg.launcher.app_order == "newest";
         self.menu.show(&ctx, menu_h, &pal);
         startguard::set_menu_open(self.menu.open);
         let real_pal = self.loaded.pal;

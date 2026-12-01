@@ -36,6 +36,8 @@ struct Entry {
     kind: Kind,
     /// Stable key for pins.txt.
     id: String,
+    /// When the shortcut was made (seconds since 1970; 0 if unknown): how new the app is.
+    added: u64,
 }
 
 impl Entry {
@@ -495,6 +497,7 @@ fn settings_entries() -> Vec<Entry> {
                 kw: (*kw).into(),
                 kind,
                 id,
+                added: 0,
             }
         })
         .collect()
@@ -507,6 +510,8 @@ pub struct Menu {
     pub mon: Mon,
     /// The account chip in the power row (`[launcher] show_account`).
     pub show_account: bool,
+    /// `[launcher] app_order = "newest"`: the apps before you type, newest first.
+    pub newest_first: bool,
     query: String,
     entries: Vec<Entry>,
     pins: Vec<String>,
@@ -555,12 +560,19 @@ fn walk(dir: &Path, out: &mut Vec<Entry>, depth: u8) {
                 continue;
             }
             let id = format!("app:{l}");
+            let added = e
+                .metadata()
+                .ok()
+                .and_then(|m| m.created().or_else(|_| m.modified()).ok())
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_secs());
             out.push(Entry {
                 name,
                 lname: l,
                 kw: String::new(),
                 kind: Kind::App(p),
                 id,
+                added,
             });
         }
     }
@@ -599,6 +611,7 @@ fn scan() -> Vec<Entry> {
                 kw: kw.into(),
                 kind: Kind::Exe(exe),
                 id: format!("exe:{exe}"),
+                added: 0,
             });
         }
     }
@@ -607,6 +620,16 @@ fn scan() -> Vec<Entry> {
     let mut all = settings_entries();
     all.extend(apps);
     all
+}
+
+/// The apps in the order they are listed before you type: A to Z (how `scan` returns them), or the
+/// most recently installed first.
+fn order_apps(entries: &[Entry], apps: &mut [usize], newest_first: bool) {
+    if newest_first {
+        apps.sort_by(|&a, &b| {
+            entries[b].added.cmp(&entries[a].added).then(entries[a].lname.cmp(&entries[b].lname))
+        });
+    }
 }
 
 fn pins_path() -> PathBuf {
@@ -1019,11 +1042,11 @@ impl Menu {
                     .filter_map(|id| self.entries.iter().position(|e| &e.id == id))
                     .collect();
                 pinned_n = h.len();
-                for (i, e) in self.entries.iter().enumerate() {
-                    if e.is_app() && !self.pins.contains(&e.id) {
-                        h.push(i);
-                    }
-                }
+                let mut apps: Vec<usize> = (0..self.entries.len())
+                    .filter(|&i| self.entries[i].is_app() && !self.pins.contains(&self.entries[i].id))
+                    .collect();
+                order_apps(&self.entries, &mut apps, self.newest_first);
+                h.extend(apps);
                 h
             };
             // Nothing is highlighted while the search box is empty, so Enter is a safe way out.
@@ -1419,6 +1442,34 @@ mod tests {
 
     fn names(entries: &[Entry], hits: &[usize]) -> Vec<String> {
         hits.iter().map(|i| entries[*i].name.clone()).collect()
+    }
+
+    fn app(name: &str, added: u64) -> Entry {
+        Entry {
+            name: name.into(),
+            lname: name.to_lowercase(),
+            kw: String::new(),
+            kind: Kind::Exe("x.exe"),
+            id: format!("app:{}", name.to_lowercase()),
+            added,
+        }
+    }
+
+    #[test]
+    fn newest_first_lists_the_latest_installed_on_top() {
+        // scan() returns apps A to Z.
+        let entries = vec![app("Alpha", 100), app("Bravo", 300), app("Charlie", 200), app("Delta", 300)];
+        let mut apps: Vec<usize> = (0..entries.len()).collect();
+        order_apps(&entries, &mut apps, false);
+        assert_eq!(names(&entries, &apps), ["Alpha", "Bravo", "Charlie", "Delta"]);
+        order_apps(&entries, &mut apps, true);
+        // Same age: by name.
+        assert_eq!(names(&entries, &apps), ["Bravo", "Delta", "Charlie", "Alpha"]);
+    }
+
+    #[test]
+    fn the_app_order_setting_is_known() {
+        assert_eq!(crate::config::Config::default().launcher.app_order, "name");
     }
 
     #[test]
