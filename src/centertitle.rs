@@ -8,13 +8,14 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, Once};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{CreateFontIndirectW, DeleteObject, GetDC, GetTextExtentPoint32W, ReleaseDC, SelectObject};
 use windows::Win32::System::Threading::GetCurrentProcessId;
-use windows::Win32::UI::HiDpi::{GetDpiForWindow, SystemParametersInfoForDpi};
+use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow};
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI, SystemParametersInfoForDpi};
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GWL_STYLE, GetWindowLongW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
     IsWindowVisible, NONCLIENTMETRICSW, SMTO_ABORTIFHUNG, SPI_GETNONCLIENTMETRICS, SendMessageTimeoutW, WM_SETTEXT,
@@ -27,8 +28,70 @@ const LEAD: char = '\u{02D1}';
 
 static ON: AtomicBool = AtomicBool::new(false);
 static START: Once = Once::new();
-/// Windows cowbar padded: (their own title, the padded one cowbar set).
-static DONE: Mutex<Option<HashMap<isize, (String, String)>>> = Mutex::new(None);
+/// An app that rewrites its title this many times within `REWRITE_WINDOW` (a copy dialog's
+/// "37% complete") is left alone: centering it again each time makes it jump left and back.
+const REWRITES: usize = 4;
+const REWRITE_WINDOW: Duration = Duration::from_secs(2);
+/// How long it is left alone the first time; doubles each time it starts again (up to 16x), and
+/// resets after a minute of calm.
+const CALM: Duration = Duration::from_secs(3);
+
+/// A window cowbar centers.
+struct Entry {
+    /// The app's own title.
+    own: String,
+    /// The padded title cowbar set (empty until it has).
+    padded: String,
+    /// The title as of the last look.
+    seen: String,
+    /// When the app rewrote its title recently.
+    rewrites: Vec<Instant>,
+    strikes: u32,
+    last_strike: Instant,
+    /// Until then the title is not touched.
+    calm_until: Option<Instant>,
+}
+
+impl Entry {
+    fn new(title: &str) -> Self {
+        Entry {
+            own: strip(title).to_string(),
+            padded: String::new(),
+            seen: title.to_string(),
+            rewrites: Vec::new(),
+            strikes: 0,
+            last_strike: Instant::now(),
+            calm_until: None,
+        }
+    }
+
+    fn calm(&self, now: Instant) -> bool {
+        self.calm_until.is_some_and(|t| now < t)
+    }
+
+    /// The app changed its title (or wrote the same one again, which drops the padding).
+    fn rewritten(&mut self, now: Instant) {
+        if self.calm(now) {
+            // Still going: wait until it has been quiet for a while. Not a new strike, which is
+            // for an app that carries on after it was centered again.
+            self.calm_until = self.calm_until.max(Some(now + CALM));
+            return;
+        }
+        self.rewrites.retain(|t| now.duration_since(*t) < REWRITE_WINDOW);
+        self.rewrites.push(now);
+        if self.rewrites.len() >= REWRITES {
+            if now.duration_since(self.last_strike) > Duration::from_secs(60) {
+                self.strikes = 0;
+            }
+            self.strikes += 1;
+            self.last_strike = now;
+            self.rewrites.clear();
+            self.calm_until = Some(now + CALM * (1 << (self.strikes - 1).min(4)));
+        }
+    }
+}
+
+static DONE: Mutex<Option<HashMap<isize, Entry>>> = Mutex::new(None);
 
 pub fn set(on: bool) {
     ON.store(on, Ordering::Relaxed);
@@ -45,14 +108,20 @@ fn worker() {
     loop {
         let on = ON.load(Ordering::Relaxed);
         if on {
-            // The window in front, 20 times a second (only when its width changed): its title
-            // keeps to the middle while it's being resized. Every window, now and then.
+            // Every window, now and then.
             if tick % 14 == 0 {
                 pass(None);
             } else {
+                // 20 times a second: the window in front when its width changed (its title keeps
+                // to the middle while it's being resized), and any centered window whose app just
+                // changed its title, which gets it back within a tick.
+                let mut todo = changed();
                 let fg = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
-                if !fg.0.is_null() && eligible(fg) && width_changed(fg) {
-                    pass(Some(fg));
+                if !fg.0.is_null() && eligible(fg) && width_changed(fg) && !todo.contains(&fg) {
+                    todo.push(fg);
+                }
+                for h in todo {
+                    pass(Some(h));
                 }
             }
             tick = tick.wrapping_add(1);
@@ -123,33 +192,53 @@ fn pass(only: Option<HWND>) {
     if only.is_none() {
         done.retain(|h, _| unsafe { IsWindow(Some(HWND(*h as *mut c_void))) }.as_bool());
     }
+    let at = Instant::now();
     for h in found {
         let key = h.0 as isize;
         let now = text_of(h);
         if now.is_empty() {
             continue;
         }
-        // The app renamed itself since: that's its new title.
-        let own = match done.get(&key) {
-            Some((own, padded)) if *padded == now => own.clone(),
-            _ => strip(&now).to_string(),
-        };
-        let Some(want) = padded(h, &own) else { continue };
+        let e = done.entry(key).or_insert_with(|| Entry::new(&now));
+        if now != e.padded && now != e.seen {
+            // The app renamed itself (or wrote its title again, dropping the padding).
+            e.own = strip(&now).to_string();
+            e.rewritten(at);
+        }
+        e.seen = now.clone();
+        if e.calm(at) {
+            continue;
+        }
+        let Some(want) = padded(h, &e.own) else { continue };
         if want != now {
             set_text(h, &want);
+            e.seen = want.clone();
         }
-        done.insert(key, (own, want));
+        e.padded = want;
     }
+}
+
+/// Centered windows whose title is not what cowbar last saw: their app just changed it.
+fn changed() -> Vec<HWND> {
+    let g = DONE.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(done) = g.as_ref() else { return Vec::new() };
+    done.iter()
+        .filter_map(|(h, e)| {
+            let h = HWND(*h as *mut c_void);
+            let t = text_of(h);
+            (!t.is_empty() && t != e.padded && t != e.seen).then_some(h)
+        })
+        .collect()
 }
 
 /// Every padded title back to the app's own (the option was turned off, or cowbar is quitting).
 pub fn restore_all() {
     let mut g = DONE.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(done) = g.as_mut() {
-        for (h, (own, padded)) in done.drain() {
+        for (h, e) in done.drain() {
             let h = HWND(h as *mut c_void);
-            if unsafe { IsWindow(Some(h)) }.as_bool() && text_of(h) == padded {
-                set_text(h, &own);
+            if unsafe { IsWindow(Some(h)) }.as_bool() && !e.padded.is_empty() && text_of(h) == e.padded {
+                set_text(h, &e.own);
             }
         }
     }
@@ -158,7 +247,14 @@ pub fn restore_all() {
 /// `own` padded to sit in the middle of the window's title bar.
 fn padded(h: HWND, own: &str) -> Option<String> {
     unsafe {
-        let dpi = GetDpiForWindow(h).max(96);
+        // The title bar is drawn at the monitor's DPI, whatever the program says its own is: a
+        // program that isn't told the real DPI (unaware ones, like most old tools) reports 96 on a
+        // 125% screen, and measuring its title at 96 padded it far too much (to the right).
+        let dpi = {
+            let (mut x, mut y) = (0u32, 0u32);
+            let m = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
+            if GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &mut x, &mut y).is_ok() && x > 0 { x } else { GetDpiForWindow(h).max(96) }
+        };
         let mut r = RECT::default();
         DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &mut r as *mut RECT as *mut c_void, size_of::<RECT>() as u32).ok()?;
         let width = r.right - r.left;
@@ -324,6 +420,13 @@ fn eligible(h: HWND) -> bool {
         {
             return false;
         }
+        // Explorer's copy / move / delete dialog: its title is the progress ("37% complete"),
+        // rewritten many times a second.
+        let mut class = [0u16; 64];
+        let n = windows::Win32::UI::WindowsAndMessaging::GetClassNameW(h, &mut class).max(0) as usize;
+        if String::from_utf16_lossy(&class[..n]) == "OperationStatusWindow" {
+            return false;
+        }
         let mut pid = 0u32;
         GetWindowThreadProcessId(h, Some(&mut pid));
         pid != GetCurrentProcessId()
@@ -332,6 +435,67 @@ fn eligible(h: HWND) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn a_title_rewritten_over_and_over_is_left_alone() {
+        let t0 = Instant::now();
+        let mut e = Entry::new("37% complete");
+        for i in 0..3 {
+            e.rewritten(t0 + Duration::from_millis(100 * i));
+        }
+        assert!(!e.calm(t0 + Duration::from_millis(300)));
+        e.rewritten(t0 + Duration::from_millis(300));
+        assert!(e.calm(t0 + Duration::from_millis(400)));
+        assert!(e.calm(t0 + Duration::from_millis(2900)));
+        assert!(!e.calm(t0 + Duration::from_millis(3400)));
+        // Starting again and failing again waits twice as long.
+        let t1 = t0 + Duration::from_secs(4);
+        for i in 0..4 {
+            e.rewritten(t1 + Duration::from_millis(100 * i));
+        }
+        assert!(e.calm(t1 + Duration::from_millis(5500)));
+        assert!(!e.calm(t1 + Duration::from_millis(6400)));
+    }
+
+    #[test]
+    fn centering_resumes_a_few_seconds_after_the_rewriting_stops() {
+        let t0 = Instant::now();
+        let mut e = Entry::new("0% copied");
+        // 10 seconds of rewrites, ten a second.
+        for i in 0..100 {
+            e.rewritten(t0 + Duration::from_millis(100 * i));
+        }
+        let last = t0 + Duration::from_millis(9900);
+        assert!(e.calm(last + Duration::from_millis(2900)));
+        assert!(!e.calm(last + Duration::from_millis(3100)));
+        assert_eq!(e.strikes, 1);
+    }
+
+    #[test]
+    fn slow_renames_are_never_calmed() {
+        let t0 = Instant::now();
+        let mut e = Entry::new("Untitled - Notepad");
+        for i in 0..20 {
+            e.rewritten(t0 + Duration::from_millis(1000 * i));
+        }
+        assert!(!e.calm(t0 + Duration::from_secs(20)));
+    }
+
+    #[test]
+    fn a_calm_stretch_forgets_old_strikes() {
+        let t0 = Instant::now();
+        let mut e = Entry::new("x");
+        for i in 0..4 {
+            e.rewritten(t0 + Duration::from_millis(10 * i));
+        }
+        let later = t0 + Duration::from_secs(120);
+        for i in 0..4 {
+            e.rewritten(later + Duration::from_millis(10 * i));
+        }
+        assert_eq!(e.strikes, 1);
+    }
+
     #[test]
     fn the_padding_comes_off_again() {
         assert_eq!(super::strip("\u{02D1}      Notepad"), "Notepad");
