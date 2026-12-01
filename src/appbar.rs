@@ -2,9 +2,11 @@
 
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallWindowProcW, GWLP_WNDPROC, WM_NCCALCSIZE, WNDPROC,
+    CallWindowProcW, GWL_EXSTYLE, GWLP_WNDPROC, GetLayeredWindowAttributes,
+    LAYERED_WINDOW_ATTRIBUTES_FLAGS, LWA_ALPHA, SetLayeredWindowAttributes, WM_NCCALCSIZE,
+    WNDPROC, WS_EX_LAYERED,
 };
 use windows::Win32::Graphics::Dwm::{
     DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DwmSetWindowAttribute,
@@ -249,7 +251,7 @@ pub fn fill_client(hwnd: HWND) {
 /// Overlay windows (the volume pop-up): never take focus from what the user is doing, and let DWM
 /// round the corners, with its soft shadow, to roughly the theme's radius.
 pub fn style_overlay(title: &str, radius: f32, border: eframe::egui::Color32, show_border: bool) {
-    use windows::Win32::UI::WindowsAndMessaging::{GWL_EXSTYLE, WS_EX_NOACTIVATE};
+    use windows::Win32::UI::WindowsAndMessaging::WS_EX_NOACTIVATE;
     static DONE: std::sync::Mutex<(isize, u32, u32)> = std::sync::Mutex::new((0, 0, 0));
     let Some(hwnd) = find_window(title) else { return };
     let corner: u32 = if radius <= 0.5 {
@@ -654,6 +656,7 @@ fn for_each_taskbar(mut f: impl FnMut(HWND)) {
 fn hide_now() {
     let mut any = false;
     for_each_taskbar(|h| unsafe {
+        any |= set_see_through(h, true);
         if IsWindowVisible(h).as_bool() {
             let _ = ShowWindow(h, SW_HIDE);
             any = true;
@@ -667,8 +670,37 @@ fn hide_now() {
 /// Show every taskbar window.
 pub fn show_all() {
     for_each_taskbar(|h| unsafe {
+        set_see_through(h, false);
         let _ = ShowWindow(h, SW_SHOWNA);
     });
+}
+
+/// Make a taskbar window fully transparent, or solid again; true if it changed. Explorer re-shows
+/// a hidden taskbar before `keep_hidden` can react, which flickers over the bar: a transparent one
+/// draws nothing (and lets clicks through) in the meantime. Only a window that is layered with
+/// alpha 0 counts as ours to make solid, so this also works from the watchdog process.
+fn set_see_through(h: HWND, on: bool) -> bool {
+    unsafe {
+        let ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
+        let layered = ex & WS_EX_LAYERED.0 as isize != 0;
+        let mut alpha = 255u8;
+        let mut flags = LAYERED_WINDOW_ATTRIBUTES_FLAGS(0);
+        let clear = layered
+            && GetLayeredWindowAttributes(h, None, Some(&mut alpha), Some(&mut flags)).is_ok()
+            && flags.0 & LWA_ALPHA.0 != 0
+            && alpha == 0;
+        if on == clear {
+            return false;
+        }
+        if on {
+            SetWindowLongPtrW(h, GWL_EXSTYLE, ex | WS_EX_LAYERED.0 as isize);
+            SetLayeredWindowAttributes(h, COLORREF(0), 0, LWA_ALPHA).is_ok()
+        } else {
+            let _ = SetLayeredWindowAttributes(h, COLORREF(0), 255, LWA_ALPHA);
+            SetWindowLongPtrW(h, GWL_EXSTYLE, ex & !(WS_EX_LAYERED.0 as isize));
+            true
+        }
+    }
 }
 
 /// Turn "keep the taskbar hidden" on or off at runtime (config hot reload).

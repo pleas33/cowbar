@@ -1,6 +1,6 @@
 [package]
 name = "cowbar-shellhook"
-version = "2.6.5"
+version = "2.6.6"
 edition = "2024"
 license = "MIT"
 publish = false
