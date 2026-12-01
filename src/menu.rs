@@ -510,8 +510,8 @@ pub struct Menu {
     pub mon: Mon,
     /// The account chip in the power row (`[launcher] show_account`).
     pub show_account: bool,
-    /// `[launcher] app_order = "newest"`: the apps before you type, newest first.
-    pub newest_first: bool,
+    /// `[launcher] app_order`: how the apps are listed before you type.
+    pub order: Order,
     query: String,
     entries: Vec<Entry>,
     pins: Vec<String>,
@@ -622,13 +622,167 @@ fn scan() -> Vec<Entry> {
     all
 }
 
-/// The apps in the order they are listed before you type: A to Z (how `scan` returns them), or the
-/// most recently installed first.
-fn order_apps(entries: &[Entry], apps: &mut [usize], newest_first: bool) {
-    if newest_first {
-        apps.sort_by(|&a, &b| {
+/// How the apps are listed before you type (`[launcher] app_order`).
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub enum Order {
+    /// A to Z.
+    Name,
+    /// The most recently installed first.
+    #[default]
+    Newest,
+    /// Grouped by what kind of program they are, A to Z inside each group.
+    Type,
+}
+
+impl Order {
+    pub fn from_config(s: &str) -> Order {
+        match s {
+            "name" => Order::Name,
+            "type" => Order::Type,
+            _ => Order::Newest,
+        }
+    }
+}
+
+/// What kind of program an app is, as far as its name and Start Menu folder tell.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+enum Category {
+    Games,
+    Browsers,
+    Chat,
+    Media,
+    Dev,
+    Tools,
+    Other,
+}
+
+impl Category {
+    fn label(self) -> &'static str {
+        match self {
+            Category::Games => "games",
+            Category::Browsers => "browsers",
+            Category::Chat => "chat & social",
+            Category::Media => "media & creative",
+            Category::Dev => "development",
+            Category::Tools => "tools & utilities",
+            Category::Other => "other",
+        }
+    }
+}
+
+/// Words (in an app's name or Start Menu folder) that say what it is. The first group that
+/// matches wins, in this order.
+const CATEGORY_WORDS: &[(Category, &[&str])] = &[
+    (
+        Category::Games,
+        &[
+            "steam", "epic games", "riot", "valorant", "league of legends", "counter-strike", "call of duty",
+            "apex legends", "fortnite", "minecraft", "lunar client", "faceit", "battle.net", "blizzard",
+            "ea app", "origin", "ubisoft", "uplay", "rockstar", "gog galaxy", "roblox", "osu", "overwatch",
+            "gunfire", "deadlock", "rocket league", "genshin", "gta", "cs2", "dota", "game", "games", "launcher",
+        ],
+    ),
+    (
+        Category::Browsers,
+        &["chrome", "firefox", "edge", "brave", "opera", "vivaldi", "zen browser", "tor browser", "browser"],
+    ),
+    (
+        Category::Chat,
+        &["discord", "telegram", "whatsapp", "slack", "teams", "zoom", "skype", "signal", "element", "messenger", "yapfast", "twitter", "reddit"],
+    ),
+    (
+        Category::Media,
+        &[
+            "spotify", "vlc", "obs", "itunes", "audacity", "streamlabs", "wallpaper engine", "handbrake", "gimp",
+            "photoshop", "premiere", "after effects", "illustrator", "davinci", "blender", "media player", "foobar",
+            "winamp", "kdenlive", "shotcut", "paint", "krita", "spotifast", "capcut", "lightroom", "fl studio",
+            "ableton", "reaper", "voicemeeter", "videolan",
+        ],
+    ),
+    (
+        Category::Dev,
+        &[
+            "visual studio", "vs code", "code", "git", "python", "node", "rust", "cargo", "terminal", "powershell",
+            "command prompt", "docker", "android studio", "intellij", "pycharm", "cursor", "claude", "java", "unity",
+            "unreal", "godot", "postman", "wsl", "ubuntu", "putty", "winscp", "filezilla", "notepad++",
+            "software development kit", "sdk", "application verifier", "app cert kit", "desktop apps", "uwp apps",
+            "windows kits",
+        ],
+    ),
+    (
+        Category::Tools,
+        &[
+            "7-zip", "winrar", "winzip", "notepad", "calculator", "malwarebytes", "defender", "security", "driver",
+            "nvidia", "geforce", "amd", "radeon", "logitech", "g hub", "steelseries", "razer", "corsair", "icue",
+            "torrent", "transmission", "qbittorrent", "cleaner", "ccleaner", "everything", "powertoys", "task manager",
+            "control panel", "settings", "onedrive", "dropbox", "pulsar", "wootility", "dashboard", "cowbar",
+            "monitor", "benchmark", "cpu-z", "gpu-z", "hwinfo", "afterburner", "sensor", "backup", "vpn", "wireguard",
+            // What Windows itself puts in the menu.
+            "event viewer", "registry editor", "task scheduler", "computer management", "system information",
+            "disk cleanup", "file explorer", "character map", "remote desktop", "system configuration",
+            "memory diagnostics", "odbc", "iscsi", "component services", "services", "recoverydrive",
+            "recovery drive", "steps recorder", "narrator", "magnify", "on-screen keyboard", "voiceaccess",
+            "voice access", "livecaptions", "live captions", "dfrgui", "defragment", "run", "lghub", "rawmhub",
+            "administrative tools", "windows tools", "windows accessories", "windows system", "accessibility",
+        ],
+    ),
+];
+
+fn category(e: &Entry) -> Category {
+    let find = |text: &str| {
+        CATEGORY_WORDS
+            .iter()
+            .find(|(_, words)| words.iter().any(|w| has_word(text, w)))
+            .map(|(cat, _)| *cat)
+    };
+    // The name first ("Wallpaper Engine" is media, though Steam lists it)...
+    if let Some(c) = find(&e.lname) {
+        return c;
+    }
+    // ... then the folders the shortcut sits in under Programs (Steam puts its games in "Steam").
+    if let Kind::App(p) = &e.kind {
+        let path = p.to_string_lossy().to_lowercase();
+        if let Some(rest) = path.split(r"start menu\programs\").nth(1) {
+            let folders: Vec<&str> = rest.split('\\').rev().skip(1).collect();
+            if let Some(c) = find(&folders.join(" ")) {
+                return c;
+            }
+        }
+    }
+    Category::Other
+}
+
+/// `word` in `text`, as whole words (so "git" is not "digital"); a word with a space or dash is
+/// matched as is.
+fn has_word(text: &str, word: &str) -> bool {
+    let mut from = 0;
+    while let Some(i) = text[from..].find(word) {
+        let start = from + i;
+        let end = start + word.len();
+        let before = text[..start].chars().next_back().is_none_or(|c| !c.is_alphanumeric());
+        let after = text[end..].chars().next().is_none_or(|c| !c.is_alphanumeric());
+        if before && after {
+            return true;
+        }
+        from = start + word.len().max(1);
+        if from >= text.len() {
+            return false;
+        }
+    }
+    false
+}
+
+/// The apps in the order they are listed before you type: A to Z (how `scan` returns them), the
+/// most recently installed first, or grouped by type.
+fn order_apps(entries: &[Entry], apps: &mut [usize], order: Order) {
+    match order {
+        Order::Name => {}
+        Order::Newest => apps.sort_by(|&a, &b| {
             entries[b].added.cmp(&entries[a].added).then(entries[a].lname.cmp(&entries[b].lname))
-        });
+        }),
+        Order::Type => apps.sort_by(|&a, &b| {
+            category(&entries[a]).cmp(&category(&entries[b])).then(entries[a].lname.cmp(&entries[b].lname))
+        }),
     }
 }
 
@@ -1045,7 +1199,7 @@ impl Menu {
                 let mut apps: Vec<usize> = (0..self.entries.len())
                     .filter(|&i| self.entries[i].is_app() && !self.pins.contains(&self.entries[i].id))
                     .collect();
-                order_apps(&self.entries, &mut apps, self.newest_first);
+                order_apps(&self.entries, &mut apps, self.order);
                 h.extend(apps);
                 h
             };
@@ -1174,8 +1328,20 @@ impl Menu {
                     }
                     for (row, i) in hits.iter().enumerate() {
                         // Section labels in the unfiltered view only.
-                        if !searching && pinned_n > 0 && (row == 0 || row == pinned_n) {
-                            let text = if row == 0 { "pinned" } else { "apps" };
+                        let header: Option<&str> = if searching {
+                            None
+                        } else if pinned_n > 0 && row == 0 {
+                            Some("pinned")
+                        } else if row >= pinned_n && self.order == Order::Type {
+                            // A label above each group of the same kind.
+                            let c = category(&self.entries[*i]);
+                            (row == pinned_n || category(&self.entries[hits[row - 1]]) != c).then(|| c.label())
+                        } else if pinned_n > 0 && row == pinned_n {
+                            Some("apps")
+                        } else {
+                            None
+                        };
+                        if let Some(text) = header {
                             ui.label(egui::RichText::new(text).size(11.0).color(pal.subtext));
                         }
                         if *i == WEB_ROW {
@@ -1460,16 +1626,88 @@ mod tests {
         // scan() returns apps A to Z.
         let entries = vec![app("Alpha", 100), app("Bravo", 300), app("Charlie", 200), app("Delta", 300)];
         let mut apps: Vec<usize> = (0..entries.len()).collect();
-        order_apps(&entries, &mut apps, false);
+        order_apps(&entries, &mut apps, Order::Name);
         assert_eq!(names(&entries, &apps), ["Alpha", "Bravo", "Charlie", "Delta"]);
-        order_apps(&entries, &mut apps, true);
+        order_apps(&entries, &mut apps, Order::Newest);
         // Same age: by name.
         assert_eq!(names(&entries, &apps), ["Bravo", "Delta", "Charlie", "Alpha"]);
     }
 
     #[test]
+    fn by_type_groups_the_apps_and_sorts_each_group_a_to_z() {
+        let entries: Vec<Entry> = [
+            "Zen Browser", "Discord", "Apex Legends", "VLC media player", "Visual Studio Code", "7-Zip",
+            "Google Chrome", "Counter-Strike", "Lunar Client", "Spotify", "Digital Gadget", "OBS Studio",
+        ]
+        .iter()
+        .map(|n| app(n, 0))
+        .collect();
+        let mut apps: Vec<usize> = (0..entries.len()).collect();
+        order_apps(&entries, &mut apps, Order::Type);
+        let by: Vec<(Category, &str)> = apps.iter().map(|&i| (category(&entries[i]), entries[i].name.as_str())).collect();
+        assert_eq!(
+            by,
+            [
+                (Category::Games, "Apex Legends"),
+                (Category::Games, "Counter-Strike"),
+                (Category::Games, "Lunar Client"),
+                (Category::Browsers, "Google Chrome"),
+                (Category::Browsers, "Zen Browser"),
+                (Category::Chat, "Discord"),
+                (Category::Media, "OBS Studio"),
+                (Category::Media, "Spotify"),
+                (Category::Media, "VLC media player"),
+                (Category::Dev, "Visual Studio Code"),
+                (Category::Tools, "7-Zip"),
+                // "git" is not in "digital".
+                (Category::Other, "Digital Gadget"),
+            ]
+        );
+    }
+
+    #[test]
+    fn steam_shortcuts_and_game_folders_are_games() {
+        let mk = |p: &str| Entry {
+            name: "Some Title".into(),
+            lname: "some title".into(),
+            kw: String::new(),
+            kind: Kind::App(PathBuf::from(p)),
+            id: "app:x".into(),
+            added: 0,
+        };
+        assert_eq!(category(&mk(r"C:\Users\u\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Steam\Some Title.url")), Category::Games);
+        assert_eq!(category(&mk(r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Games\Some Title.lnk")), Category::Games);
+        assert_eq!(category(&mk(r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Some Title.lnk")), Category::Other);
+        // An internet shortcut is not a game by itself (Git's FAQ page).
+        assert_eq!(category(&mk(r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Git\Some Title.url")), Category::Dev);
+        assert_eq!(category(&mk(r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Some Title.url")), Category::Other);
+    }
+
+    /// `cargo test print_categories -- --ignored --nocapture`: how this PC's apps are grouped.
+    #[test]
+    #[ignore]
+    fn print_categories_of_this_pc() {
+        let entries = scan();
+        let mut apps: Vec<usize> = (0..entries.len()).filter(|&i| entries[i].is_app()).collect();
+        order_apps(&entries, &mut apps, Order::Type);
+        for i in apps {
+            println!("{:<18} {}", category(&entries[i]).label(), entries[i].name);
+        }
+    }
+
+    #[test]
+    fn app_order_values() {
+        assert_eq!(Order::from_config("name"), Order::Name);
+        assert_eq!(Order::from_config("newest"), Order::Newest);
+        assert_eq!(Order::from_config("type"), Order::Type);
+        // The default, for anything else.
+        assert_eq!(Order::from_config("whatever"), Order::Newest);
+        assert_eq!(Order::default(), Order::from_config(&crate::config::Config::default().launcher.app_order));
+    }
+
+    #[test]
     fn the_app_order_setting_is_known() {
-        assert_eq!(crate::config::Config::default().launcher.app_order, "name");
+        assert_eq!(crate::config::Config::default().launcher.app_order, "newest");
     }
 
     #[test]

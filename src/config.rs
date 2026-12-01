@@ -48,7 +48,8 @@ web_search = "browser"         # search the web from the menu: browser (your bro
                                # engine), google, bing, duckduckgo, brave, off
 win_x = true                   # Win+X opens cowbar's menu of Windows tools (false = Windows' own)
 show_account = false           # your Windows account (name) at the bottom of cowbar's menu
-app_order = "name"             # apps in the menu before you type: name (A-Z) or newest (most recently installed first)
+app_order = "newest"           # apps in the menu before you type: newest (latest installed first), name (A-Z)
+                               # or type (games, browsers, chat, media, development, tools)
 ai_search = "google"           # ask AI from the menu: google (AI Mode), chatgpt, perplexity, copilot, off
 browser = "auto"               # for links and searches: auto (your default, never Edge), chrome, firefox,
                                # brave, opera, vivaldi, zen
@@ -228,7 +229,7 @@ pub struct Launcher {
     pub win_x: bool,
     /// The Windows account's name at the bottom of the menu (click: account settings).
     pub show_account: bool,
-    /// The order of the apps in the menu before you type: `name` (A-Z) or `newest` (the most recently
+    /// The order of the apps in the menu before you type: `name` (A-Z), `type` (grouped by kind) or `newest` (the most recently
     /// installed first, by when their Start Menu shortcut was made).
     pub app_order: String,
     /// Ask AI from the menu: google (AI Mode), chatgpt, perplexity, copilot or off.
@@ -405,7 +406,7 @@ impl Default for Launcher {
             web_search: "browser".into(),
             win_x: true,
             show_account: false,
-            app_order: "name".into(),
+            app_order: "newest".into(),
             ai_search: "google".into(),
             browser: "auto".into(),
         }

@@ -82,7 +82,7 @@ const AI_ENGINES: &[(&str, &str)] = &[
     ("copilot", "Copilot"),
     ("off", "off"),
 ];
-const APP_ORDERS: &[(&str, &str)] = &[("name", "A to Z"), ("newest", "newest first (latest installed)")];
+const APP_ORDERS: &[(&str, &str)] = &[("newest", "newest first (latest installed)"), ("name", "A to Z"), ("type", "by type (games, browsers, media...)")];
 const BROWSERS: &[(&str, &str)] = &[
     ("auto", "auto (your default, never Edge)"),
     ("chrome", "Chrome"),
@@ -110,7 +110,7 @@ const SECTIONS: &[Section] = &[
             s("bar", "taskbar_side", "  · Windows' hidden taskbar", "Where Windows' own taskbar (kept hidden) sits. Follow the bar: windows minimize toward cowbar. Opposite: they shrink away to the other edge. Leave it: cowbar doesn't touch it.", Kind::Choice(TASKBAR_SIDES)),
             s("launcher", "block_start", "Win opens cowbar's menu", "Windows' Start menu never opens while cowbar runs (not even for a moment): the Win key and Ctrl+Esc open cowbar's menu. Every Win shortcut (Win+E, Win+Shift+S, ...) still works.", Kind::Bool),
             s("launcher", "show_account", "Show my account in the menu", "Your Windows account name at the bottom of cowbar's menu, like Windows' Start. Click it for your account settings.", Kind::Bool),
-            s("launcher", "app_order", "Apps in the menu", "The order of the apps you see when you open cowbar's menu, before you type. Newest first puts what you installed or downloaded most recently at the top (pinned apps stay above). Searching is unaffected.", Kind::Choice(APP_ORDERS)),
+            s("launcher", "app_order", "Apps in the menu", "The order of the apps you see when you open cowbar's menu, before you type. Newest first puts what you installed or downloaded most recently at the top. By type groups them (games, browsers, chat, media, development, tools), A to Z in each group. Pinned apps stay above. Searching is unaffected.", Kind::Choice(APP_ORDERS)),
             s("bar", "no_transparency", "No see-through \"Mica\" effect", "Windows 11 lets a blurred, tinted wallpaper show through the tabs and title area of the window in front. On: that turns solid. Your own setting comes back when this is off or cowbar is uninstalled.", Kind::Bool),
             s("launcher", "browser", "Browser for links and searches", "Where cowbar opens web searches, AI questions and links. Auto = your Windows default browser, never Edge.", Kind::Choice(BROWSERS)),
             s("launcher", "ai_search", "Ask AI in the menu", "Under the web search, a second row asks an AI about what you typed, in your browser.", Kind::Choice(AI_ENGINES)),
@@ -195,7 +195,7 @@ const SECTIONS: &[Section] = &[
             s("launcher", "ai_search", "Ask AI in the menu", "Under the web search, a second row asks an AI about what you typed, in your browser. (Gemini can't be filled in by other apps; Google AI Mode is Google's AI that can.)", Kind::Choice(AI_ENGINES)),
             s("launcher", "win_x", "Win+X opens cowbar's tools menu", "Win+X shows cowbar's own version of Windows' power-user menu (Device Manager, Terminal, Task Manager, shut down, ...) in your theme. Off = Windows' own Win+X menu.", Kind::Bool),
             s("launcher", "show_account", "Show my account in the menu", "Your Windows account name at the bottom of cowbar's menu, like Windows' Start. Click it for your account settings.", Kind::Bool),
-            s("launcher", "app_order", "Apps in the menu", "The order of the apps you see when you open cowbar's menu, before you type. Newest first puts what you installed or downloaded most recently at the top (pinned apps stay above). Searching is unaffected.", Kind::Choice(APP_ORDERS)),
+            s("launcher", "app_order", "Apps in the menu", "The order of the apps you see when you open cowbar's menu, before you type. Newest first puts what you installed or downloaded most recently at the top. By type groups them (games, browsers, chat, media, development, tools), A to Z in each group. Pinned apps stay above. Searching is unaffected.", Kind::Choice(APP_ORDERS)),
             s("launcher", "win_space", "Win+Space opens the menu", "Also opens cowbar's menu. This replaces Windows' keyboard-language switch on Win+Space.", Kind::Bool),
             s("tasks", "keys", "Win+1 to Win+9", "Switch to the 1st to 9th program on the bar. Off = Windows' own Win+number shortcuts.", Kind::Bool),
             s("workspaces", "keys", "Desktop shortcuts", "Win+Ctrl+1 to 9 go to desktop N, Win+Ctrl+W closes the current one.", Kind::Bool),
