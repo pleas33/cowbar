@@ -656,10 +656,12 @@ fn for_each_taskbar(mut f: impl FnMut(HWND)) {
 fn hide_now() {
     let mut any = false;
     for_each_taskbar(|h| unsafe {
-        any |= set_see_through(h, true);
+        // Counts as hidden even if an earlier run (force-killed) left it that way, so turning
+        // the option off or quitting still brings it back.
+        set_see_through(h, true);
+        any = true;
         if IsWindowVisible(h).as_bool() {
             let _ = ShowWindow(h, SW_HIDE);
-            any = true;
         }
     });
     if any {

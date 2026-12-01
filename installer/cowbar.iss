@@ -7,7 +7,7 @@
 ; Output:  installer\output\cowbar-setup-<version>.exe
 
 #define AppName "cowbar"
-#define AppVersion "2.6.6"
+#define AppVersion "2.6.7"
 
 [Setup]
 AppId={{ECE7EBDC-7117-429A-B1F3-09AFF576C6CC}
@@ -28,7 +28,9 @@ ArchitecturesInstallIn64BitMode=x64compatible
 PrivilegesRequired=admin
 LicenseFile=license.txt
 UninstallDisplayIcon={app}\cowbar.exe
-CloseApplications=yes
+; Setup stops cowbar itself (PrepareToInstall). Windows' Restart Manager would also close
+; Explorer, which holds the old helper DLL, and leave it closed.
+CloseApplications=no
 RestartApplications=no
 ; .cowtheme files open with cowbar (installs the theme).
 ChangesAssociations=yes
@@ -37,7 +39,7 @@ ChangesAssociations=yes
 Source: "..\target\release\cowbar.exe"; DestDir: "{app}"; Flags: ignoreversion
 ; Runs inside Explorer while cowbar blocks Start. Named after the version: Explorer keeps the old
 ; one loaded until it restarts, so an update never has to overwrite it.
-Source: "..\target\release\cowbar_shellhook.dll"; DestDir: "{app}"; DestName: "cowbar-shellhook-{#AppVersion}.dll"; Flags: ignoreversion uninsrestartdelete
+Source: "..\target\release\cowbar_shellhook.dll"; DestDir: "{app}"; DestName: "cowbar-shellhook-{#AppVersion}.dll"; Flags: onlyifdoesntexist uninsrestartdelete
 Source: "..\LICENSE"; DestDir: "{app}\licenses"; DestName: "cowbar-LICENSE.txt"
 
 [InstallDelete]

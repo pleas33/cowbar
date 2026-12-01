@@ -740,7 +740,7 @@ dependencies = [
 
 [[package]]
 name = "cowbar"
-version = "2.6.6"
+version = "2.6.7"
 dependencies = [
  "chrono",
  "eframe",
@@ -756,7 +756,7 @@ dependencies = [
 
 [[package]]
 name = "cowbar-shellhook"
-version = "2.6.6"
+version = "2.6.7"
 
 [[package]]
 name = "crc32fast"
