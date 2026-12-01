@@ -5,7 +5,8 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
     CallWindowProcW, GWL_EXSTYLE, GWLP_WNDPROC, GetLayeredWindowAttributes,
-    LAYERED_WINDOW_ATTRIBUTES_FLAGS, LWA_ALPHA, SetLayeredWindowAttributes, WM_NCCALCSIZE,
+    LAYERED_WINDOW_ATTRIBUTES_FLAGS, LWA_ALPHA, SetLayeredWindowAttributes, WINDOWPOS,
+    WM_NCCALCSIZE, WM_WINDOWPOSCHANGING,
     WNDPROC, WS_EX_LAYERED,
 };
 use windows::Win32::Graphics::Dwm::{
@@ -208,6 +209,16 @@ unsafe extern "system" fn no_frame_proc(
         // Leaving the proposed rect untouched makes client == window.
         return LRESULT(0);
     }
+    if msg == WM_WINDOWPOSCHANGING {
+        let docked = DOCKED
+            .lock()
+            .ok()
+            .and_then(|d| d.iter().find(|(h, _)| *h == hwnd.0 as isize).map(|(_, r)| *r));
+        if let Some(rc) = docked {
+            // SAFETY: for this message lparam points to the WINDOWPOS about to be applied.
+            hold_docked(unsafe { &mut *(lparam.0 as *mut WINDOWPOS) }, rc);
+        }
+    }
     let old = OLD_PROCS
         .lock()
         .ok()
@@ -220,6 +231,29 @@ unsafe extern "system" fn no_frame_proc(
 
 /// (window, its previous window procedure).
 static OLD_PROCS: std::sync::Mutex<Vec<(isize, isize)>> = std::sync::Mutex::new(Vec::new());
+
+/// (bar window, where it is docked).
+static DOCKED: std::sync::Mutex<Vec<(isize, RECT)>> = std::sync::Mutex::new(Vec::new());
+
+/// Remember where `hwnd` is docked, or forget it.
+fn set_docked(hwnd: HWND, rc: Option<RECT>) {
+    if let Ok(mut d) = DOCKED.lock() {
+        d.retain(|(h, _)| *h != hwnd.0 as isize);
+        d.extend(rc.map(|r| (hwnd.0 as isize, r)));
+    }
+}
+
+/// Turn any move or resize of a docked bar into its docked rectangle, before it is applied. When
+/// Windows changes the work area (its taskbar popping up) it shoves the bar down: refusing here
+/// means it never jumps, where moving it back afterwards shows for a few frames.
+fn hold_docked(pos: &mut WINDOWPOS, rc: RECT) {
+    if !pos.flags.contains(SWP_NOMOVE) {
+        (pos.x, pos.y) = (rc.left, rc.top);
+    }
+    if !pos.flags.contains(SWP_NOSIZE) {
+        (pos.cx, pos.cy) = (rc.right - rc.left, rc.bottom - rc.top);
+    }
+}
 
 /// Make the whole window client area.
 pub fn fill_client(hwnd: HWND) {
@@ -514,6 +548,7 @@ fn refit_maximized(mon: RECT, work: RECT) {
 
 impl Drop for AppBarGuard {
     fn drop(&mut self) {
+        set_docked(self.hwnd, None);
         unsafe {
             SHAppBarMessage(ABM_REMOVE, &mut data(self.hwnd));
         }
@@ -570,6 +605,8 @@ fn place(hwnd: HWND, mon: Mon, height: i32) -> RECT {
         // SETPOS trims it again; the reservation Windows keeps is fine (it only shapes the work
         // area), but the bar itself is still drawn across the whole top strip.
         abd.rc = want;
+        // Before the move below, which must go to the new spot.
+        set_docked(hwnd, Some(want));
         granted = abd.rc;
         if std::env::var_os("COWBAR_DEBUG").is_some() {
             eprintln!(
@@ -792,6 +829,18 @@ pub fn install_ctrl_handler() {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn a_docked_bar_cannot_be_moved_or_resized() {
+        let rc = RECT { left: 2560, top: 0, right: 4480, bottom: 29 };
+        let mut pos = WINDOWPOS { x: 2560, y: 48, cx: 100, cy: 100, ..Default::default() };
+        hold_docked(&mut pos, rc);
+        assert_eq!((pos.x, pos.y, pos.cx, pos.cy), (2560, 0, 1920, 29));
+        // A change that doesn't move or size it (z-order only) is left alone.
+        let mut pos = WINDOWPOS { flags: SWP_NOMOVE | SWP_NOSIZE, ..Default::default() };
+        hold_docked(&mut pos, rc);
+        assert_eq!((pos.x, pos.y, pos.cx, pos.cy), (0, 0, 0, 0));
+    }
 
     #[test]
     fn a_work_area_fight_backs_off_to_a_minute() {
