@@ -11,6 +11,7 @@ mod calendar;
 mod centertitle;
 mod deskpop;
 mod config;
+mod exitlog;
 mod fullscreen;
 mod gfx;
 mod health;
@@ -2020,9 +2021,12 @@ fn main() -> eframe::Result<()> {
             args.get(2).and_then(|s| s.parse().ok()),
             args.get(3).and_then(|s| s.parse().ok()),
         ) {
-            appbar::run_watchdog(pid, state);
+            let exit = appbar::run_watchdog(pid, state);
             // The bar died without quitting: give the minimize animation back too.
             anim::restore();
+            if let Some(code) = exit {
+                exitlog::after_exit(code);
+            }
         }
         return Ok(());
     }
@@ -2065,6 +2069,7 @@ fn main() -> eframe::Result<()> {
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         appbar::restore_taskbar();
+        exitlog::panicked(info);
         default_hook(info);
     }));
     appbar::install_ctrl_handler();
@@ -2092,6 +2097,7 @@ fn main() -> eframe::Result<()> {
         // The graphics setup failed outright (no such GPU, driver error): the next one.
         Err(e) => {
             eprintln!("cowbar: graphics setup '{}' failed: {e}", profile.describe());
+            exitlog::note(&format!("graphics setup '{}' failed: {e}", profile.describe()));
             gfx::failed();
         }
     }

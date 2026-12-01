@@ -798,19 +798,28 @@ fn spawn_watchdog(state: u32) {
 }
 
 /// Entry point for `cowbar --watchdog <pid> <state>`.
-pub fn run_watchdog(pid: u32, state: u32) {
+/// Returns the bar's exit code, if it could be read.
+pub fn run_watchdog(pid: u32, state: u32) -> Option<u32> {
     use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::System::Threading::{
-        INFINITE, OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+        GetExitCodeProcess, INFINITE, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        PROCESS_SYNCHRONIZE, WaitForSingleObject,
     };
+    let mut exit = None;
     unsafe {
-        if let Ok(h) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
+        let access = PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION;
+        if let Ok(h) = OpenProcess(access, false, pid) {
             WaitForSingleObject(h, INFINITE);
+            let mut code = 0u32;
+            if GetExitCodeProcess(h, &mut code).is_ok() {
+                exit = Some(code);
+            }
             let _ = CloseHandle(h);
         }
     }
     show_all();
     set_state(state);
+    exit
 }
 
 unsafe extern "system" fn ctrl_handler(_: u32) -> BOOL {

@@ -5,7 +5,8 @@ monitor: open-program icons, now-playing controls, system stats, desktops, a lau
 modules.
 
 > **Heads up:** while cowbar runs it hides the Windows taskbar. It puts it back when it exits,
-> and a small watchdog process restores it even if cowbar is force-killed. If the taskbar is ever
+> and a small watchdog process restores it even if cowbar is force-killed. The watchdog also starts
+> cowbar again if it crashes, and `%APPDATA%\cowbar\exit-log.txt` says why it closed. If the taskbar is ever
 > stuck hidden, turn off *Settings > Personalization > Taskbar > Taskbar behaviors >
 > Automatically hide the taskbar* and restart Explorer (Task Manager > Windows Explorer > Restart).
 
