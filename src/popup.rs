@@ -56,6 +56,8 @@ pub struct ContextMenu {
     items: Vec<(&'static str, Action)>,
     seen_focus: bool,
     serial: u64,
+    /// Frames drawn since opening: the window stays hidden until place_popup has moved it.
+    frames: u32,
 }
 
 impl ContextMenu {
@@ -65,8 +67,7 @@ impl ContextMenu {
         (self.x, self.y, self.mon)
     }
 
-    /// Every right-click menu on the bar offers Themes, so it is reachable from anywhere on it, and
-    /// ends with Donate.
+    /// Every right-click menu on the bar offers Themes, so it is reachable from anywhere on it.
     pub fn open_at(&mut self, x: i32, y: i32, mon: Mon, mut items: Vec<(&'static str, Action)>) {
         if !items.iter().any(|(_, a)| *a == Action::Themes) {
             let at = items
@@ -81,9 +82,6 @@ impl ContextMenu {
         {
             items.insert(at, ("Calendars...", Action::Calendars));
         }
-        if !items.iter().any(|(_, a)| *a == Action::Donate) {
-            items.push(("Donate \u{2665}", Action::Donate));
-        }
         if std::env::var_os("COWBAR_DEBUG").is_some() {
             eprintln!(
                 "cowbar: context menu opened at x={x} y={y} items={}",
@@ -97,6 +95,7 @@ impl ContextMenu {
         self.items = items;
         self.seen_focus = false;
         self.serial += 1; // fresh window id, so it appears at the new spot
+        self.frames = 0;
     }
 
     pub fn show(&mut self, ctx: &egui::Context, pal: &Palette) -> Option<Action> {
@@ -112,6 +111,9 @@ impl ContextMenu {
             .with_taskbar(false)
             .with_always_on_top()
             .with_active(true)
+            // Hidden for its first frames: a new window flashes at a default spot and colour
+            // before place_popup moves it, which looked like a console window popping up.
+            .with_visible(self.frames >= 2)
             .with_position(egui::pos2(self.x as f32 / s, self.y as f32 / s))
             .with_inner_size([w, h]);
         let id = ViewportId::from_hash_of(("cowbar-ctx", self.serial));
@@ -173,6 +175,10 @@ impl ContextMenu {
             }
         });
         appbar::place_popup("cowbar-context", self.mon, self.x, self.y, w, h);
+        if self.frames < 2 {
+            self.frames += 1;
+            ctx.request_repaint();
+        }
         if chosen.is_some() || close {
             self.open = false;
         }

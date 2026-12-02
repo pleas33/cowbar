@@ -740,7 +740,7 @@ dependencies = [
 
 [[package]]
 name = "cowbar"
-version = "2.6.10"
+version = "2.7.0"
 dependencies = [
  "chrono",
  "eframe",

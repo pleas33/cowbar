@@ -345,8 +345,11 @@ pub struct AppBarGuard {
     /// When cowbar last set the work area, and how long to wait before the next try.
     work_last: Option<std::time::Instant>,
     work_backoff: std::time::Duration,
+    /// Last refit of maximized windows while waiting out the backoff.
+    refit_last: Option<std::time::Instant>,
 }
 
+const REFIT_EVERY: std::time::Duration = std::time::Duration::from_millis(200);
 const WORK_BACKOFF_MIN: std::time::Duration = std::time::Duration::from_secs(1);
 const WORK_BACKOFF_MAX: std::time::Duration = std::time::Duration::from_secs(60);
 
@@ -403,6 +406,7 @@ impl AppBarGuard {
             work_set: false,
             work_last: None,
             work_backoff: WORK_BACKOFF_MIN,
+            refit_last: None,
         }
     }
 
@@ -484,6 +488,15 @@ impl AppBarGuard {
             // Wrong again: wait out the backoff, and lengthen it if Explorer undid ours quickly.
             let since = self.work_last.map(|t| t.elapsed());
             if since.is_some_and(|d| d < self.work_backoff) {
+                // Still fix maximized windows meanwhile (no work-area change, so nothing for
+                // Explorer to fight): otherwise they keep a gap until the backoff runs out.
+                if self.refit_last.is_none_or(|t| t.elapsed() >= REFIT_EVERY) {
+                    self.refit_last = Some(std::time::Instant::now());
+                    let mut work = mi.rcWork;
+                    work.top = want_top;
+                    work.bottom = want_bottom;
+                    refit_maximized(mi.rcMonitor, work);
+                }
                 return;
             }
             self.work_backoff = next_backoff(since, self.work_backoff);

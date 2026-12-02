@@ -380,6 +380,21 @@ impl SettingsWindow {
             nav(&mut sb, PROFILES, "Profiles");
             nav(&mut sb, CONFIG_FILE, "Config file");
             nav(&mut sb, ABOUT, "About");
+            sb.add_space(10.0);
+            let (r, resp) = sb.allocate_exact_size(egui::vec2(150.0, 28.0), Sense::click());
+            if resp.hovered() {
+                sb.painter().rect_filled(r, 5.0, pal.surface0);
+            }
+            sb.painter().text(
+                r.left_center() + egui::vec2(10.0, 0.0),
+                egui::Align2::LEFT_CENTER,
+                "Donate \u{2665}",
+                egui::FontId::monospace(13.0),
+                pal.pink,
+            );
+            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(DONATE).clicked() {
+                open_url(DONATE);
+            }
             if self.saved_note.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
                 let r = side.shrink(10.0);
                 sb.painter().text(
