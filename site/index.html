@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<!-- cowbar 2.7.0 -->
+<!-- cowbar 2.7.1 -->
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>cowbar themes</title>
 <meta name="description" content="Themes for cowbar, the waybar-style bar for Windows 11. Download one, or share your own.">
@@ -99,7 +99,7 @@
       Windows 11. Grab one, or make your own and share it here.</p>
     <div class="actions">
       <a class="btn primary" href="https://github.com/pleas33/cowbar/issues/new?template=theme.yml">+ share your theme</a>
-      <a class="btn" href="https://github.com/pleas33/cowbar/releases/latest">get cowbar 2.7.0 - free</a>
+      <a class="btn" href="https://github.com/pleas33/cowbar/releases/latest">get cowbar 2.7.1 - free</a>
       <a class="btn" href="#donate">♥ donate</a>
     </div>
     <section class="support" id="donate" aria-label="Donate to cowbar">
@@ -111,7 +111,13 @@
       <a class="btn primary" href="https://github.com/sponsors/pleas33">♥ donate</a>
     </section>
     <section class="new" aria-label="What's new in cowbar">
-      <details class="all"><summary>what's new in cowbar 2.7.0</summary>
+      <details class="all"><summary>what's new in cowbar 2.7.1</summary>
+      <details><summary>new in cowbar 2.7.1</summary>
+      <ul>
+        <li><b>Smooth mouse and low memory again</b>: 2.7.0 kept resizing maximized windows several times a second, which could lag the mouse and slowly eat CPU and memory. They are now fixed up once, and only when needed.</li>
+        <li><b>Flushes itself if it ever bloats</b>: if cowbar somehow grows past 1.5 GB of memory or 20,000 handles, it restarts fresh on its own and notes it in <code>flushes.txt</code>, next to your config.</li>
+      </ul>
+      </details>
       <details><summary>new in cowbar 2.7.0</summary>
       <ul>
         <li><b>No more gap above maximized windows</b>: when Windows briefly resets the screen space, maximized windows now snap right back under the bar instead of leaving a strip for a moment.</li>

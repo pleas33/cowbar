@@ -87,6 +87,50 @@ fn recover() {
     }
 }
 
+/// A healthy bar uses a few hundred MB and a few thousand handles. Far past that is a leak:
+/// restart fresh instead of slowing the whole PC down (2.7.0 reached 4 GB / 98k handles).
+const MAX_PRIVATE_BYTES: usize = 1536 * 1024 * 1024;
+const MAX_HANDLES: u32 = 20_000;
+
+/// Memory (private bytes) and handle count of this process.
+fn usage() -> Option<(usize, u32)> {
+    use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX};
+    use windows::Win32::System::Threading::GetProcessHandleCount;
+    unsafe {
+        let me = GetCurrentProcess();
+        let mut pmc = PROCESS_MEMORY_COUNTERS_EX {
+            cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
+            ..Default::default()
+        };
+        GetProcessMemoryInfo(me, &mut pmc as *mut _ as *mut PROCESS_MEMORY_COUNTERS, pmc.cb).ok()?;
+        let mut handles = 0u32;
+        GetProcessHandleCount(me, &mut handles).ok()?;
+        Some((pmc.PrivateUsage, handles))
+    }
+}
+
+/// Restart fresh if memory or handles have grown far past normal.
+fn check_bloat() {
+    let Some((bytes, handles)) = usage() else { return };
+    if bytes < MAX_PRIVATE_BYTES && handles < MAX_HANDLES {
+        return;
+    }
+    let msg = format!(
+        "{} cowbar: restarting to flush a leak: {} MB, {handles} handles\n",
+        chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
+        bytes / (1024 * 1024)
+    );
+    eprint!("{msg}");
+    let path = crate::config::path().with_file_name("flushes.txt");
+    let old = std::fs::read_to_string(&path).unwrap_or_default();
+    let _ = std::fs::write(&path, old + &msg);
+    crate::gfx::relaunch(false);
+    unsafe {
+        use windows::Win32::System::Threading::TerminateProcess;
+        let _ = TerminateProcess(GetCurrentProcess(), 5);
+    }
+}
+
 fn now_ms() -> u64 {
     START.get_or_init(Instant::now).elapsed().as_millis() as u64
 }
@@ -117,8 +161,13 @@ pub fn start() {
         .name("cowbar-health".into())
         .spawn(|| {
             let mut reported_for: Option<u64> = None;
+            let mut ticks: u32 = 0;
             loop {
                 std::thread::sleep(Duration::from_millis(500));
+                ticks = ticks.wrapping_add(1);
+                if ticks % 60 == 0 {
+                    check_bloat();
+                }
                 let beat = BEAT_MS.load(Ordering::Relaxed);
                 if UI_THREAD.load(Ordering::SeqCst) == 0 {
                     continue;

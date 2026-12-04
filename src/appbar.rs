@@ -349,7 +349,8 @@ pub struct AppBarGuard {
     refit_last: Option<std::time::Instant>,
 }
 
-const REFIT_EVERY: std::time::Duration = std::time::Duration::from_millis(200);
+/// How long after setting the work area to refit maximized windows (once).
+const REFIT_DELAY: std::time::Duration = std::time::Duration::from_millis(200);
 const WORK_BACKOFF_MIN: std::time::Duration = std::time::Duration::from_secs(1);
 const WORK_BACKOFF_MAX: std::time::Duration = std::time::Duration::from_secs(60);
 
@@ -488,9 +489,12 @@ impl AppBarGuard {
             // Wrong again: wait out the backoff, and lengthen it if Explorer undid ours quickly.
             let since = self.work_last.map(|t| t.elapsed());
             if since.is_some_and(|d| d < self.work_backoff) {
-                // Still fix maximized windows meanwhile (no work-area change, so nothing for
-                // Explorer to fight): otherwise they keep a gap until the backoff runs out.
-                if self.refit_last.is_none_or(|t| t.elapsed() >= REFIT_EVERY) {
+                // Refit maximized windows once per backoff wait, not on a timer: Windows snaps
+                // them back to its own work area, and a 200 ms refit fought every maximized app
+                // nonstop (2.7.0: pegged CPU, glitchy mouse).
+                if self.refit_last.is_none_or(|t| self.work_last.is_some_and(|w| t < w))
+                    && since.is_some_and(|d| d >= REFIT_DELAY)
+                {
                     self.refit_last = Some(std::time::Instant::now());
                     let mut work = mi.rcWork;
                     work.top = want_top;
@@ -529,7 +533,8 @@ impl AppBarGuard {
 fn refit_maximized(mon: RECT, work: RECT) {
     use windows::Win32::Foundation::{HWND, LPARAM};
     use windows::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetWindowRect, IsWindowVisible, IsZoomed, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos,
+        EnumWindows, GetWindowRect, IsWindowVisible, IsZoomed, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOZORDER,
+        SetWindowPos,
     };
     unsafe extern "system" fn each(h: HWND, l: LPARAM) -> windows::core::BOOL {
         unsafe {
@@ -546,7 +551,7 @@ fn refit_maximized(mon: RECT, work: RECT) {
                         work.top - b,
                         work.right - work.left + 2 * b,
                         work.bottom - work.top + 2 * b,
-                        SWP_NOZORDER | SWP_NOACTIVATE,
+                        SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
                     );
                 }
             }
