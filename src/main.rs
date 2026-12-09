@@ -806,11 +806,36 @@ impl Cowbar {
                     launch = Some(i);
                 }
                 if resp.secondary_clicked() {
+                    // Running and the app supports it: New tab / New window like a running
+                    // app's menu; otherwise just start another copy.
+                    // The File Explorer pin is a shell link with no exe target: match it to
+                    // explorer.exe so open Explorer windows count.
+                    let pin_exe = pin.exe.clone().or_else(|| {
+                        pin.name.eq_ignore_ascii_case("File Explorer").then(|| {
+                            let win = std::env::var("WINDIR").unwrap_or("C:\\Windows".into());
+                            format!("{win}\\explorer.exe").to_lowercase()
+                        })
+                    });
+                    let running = pin_exe.as_ref().and_then(|e| {
+                        running_exes.iter().find(|(r, _)| r == e).map(|(_, h)| *h)
+                    });
+                    let mut items = Vec::new();
+                    let tab = running.filter(|h| tasks::has_new_tab(*h));
+                    if let Some(h) = tab {
+                        items.push(("New tab", popup::Action::NewTab(h)));
+                    }
+                    // New window always: through the running app where it supports that,
+                    // otherwise by starting the pin again.
+                    match running.filter(|h| tasks::new_window_target(*h).is_some()) {
+                        Some(h) => items.push(("New window", popup::Action::NewWindow(h))),
+                        None => items.push(("New window", popup::Action::OpenPin(i))),
+                    }
+                    items.push(("Unpin from bar", popup::Action::Unpin(i)));
                     self.ctx_menu.open_at(
                         to_px(rect.left()),
                         popup_y,
                         mon,
-                        vec![("Unpin from bar", popup::Action::Unpin(i))],
+                        items,
                     );
                 }
             }
@@ -848,7 +873,11 @@ impl Cowbar {
                     self.hover = Some((t.clone(), to_px(rect.center().x), idx));
                 }
                 if resp.secondary_clicked() {
-                    let mut items = vec![("Switch to", popup::Action::Focus(t.hwnd))];
+                    // Themes first; the destructive ones last, Close window at the very bottom.
+                    let mut items = vec![
+                        ("Themes...", popup::Action::Themes),
+                        ("Switch to", popup::Action::Focus(t.hwnd)),
+                    ];
                     // Only where another window makes sense (not Spotify, Discord, games...).
                     if tasks::has_new_tab(t.hwnd) {
                         items.push(("New tab", popup::Action::NewTab(t.hwnd)));
@@ -858,8 +887,8 @@ impl Cowbar {
                     }
                     items.extend([
                         ("Pin to bar", popup::Action::Pin(t.hwnd)),
-                        ("Close window", popup::Action::CloseWindow(t.hwnd)),
                         ("End process", popup::Action::EndProcess(t.hwnd)),
+                        ("Close window", popup::Action::CloseWindow(t.hwnd)),
                     ]);
                     self.ctx_menu.open_at(to_px(rect.left()), popup_y, mon, items);
                 }
@@ -1970,6 +1999,12 @@ impl eframe::App for Cowbar {
                         // Pick the new pin up on the next pin refresh.
                         self.pins_at = Instant::now() - Duration::from_secs(10);
                     }
+                }
+                popup::Action::OpenPin(i) => {
+                    if let Some(pin) = self.pins.get(i) {
+                        pins::launch(pin);
+                    }
+                    self.sampler.poke();
                 }
                 popup::Action::Unpin(i) => {
                     if let Some(pin) = self.pins.get(i) {

@@ -22,6 +22,8 @@ pub enum Action {
     CloseWindow(isize),
     /// Pin the program behind this window to the bar.
     Pin(isize),
+    /// Start a new copy of the n-th pinned app.
+    OpenPin(usize),
     /// Unpin the n-th pinned app.
     Unpin(usize),
     TaskManager,
@@ -41,7 +43,11 @@ impl Action {
     fn destructive(self) -> bool {
         matches!(
             self,
-            Action::CloseWindow(_) | Action::EndProcess(_) | Action::CloseDesktop | Action::Quit
+            Action::CloseWindow(_)
+                | Action::EndProcess(_)
+                | Action::Unpin(_)
+                | Action::CloseDesktop
+                | Action::Quit
         )
     }
 }
@@ -69,7 +75,9 @@ impl ContextMenu {
 
     /// Every right-click menu on the bar offers Themes, so it is reachable from anywhere on it.
     pub fn open_at(&mut self, x: i32, y: i32, mon: Mon, mut items: Vec<(&'static str, Action)>) {
-        if !items.iter().any(|(_, a)| *a == Action::Themes) {
+        // Pinned-app menus are only about the pin, so they skip Themes.
+        let pin_menu = items.iter().any(|(_, a)| matches!(a, Action::Unpin(_)));
+        if !pin_menu && !items.iter().any(|(_, a)| *a == Action::Themes) {
             let at = items
                 .iter()
                 .position(|(_, a)| *a == Action::Quit)
