@@ -934,6 +934,130 @@ fn launch(kind: &Kind) {
     }
 }
 
+/// Something picked from an entry's right-click menu.
+#[derive(Clone, Copy, PartialEq)]
+enum CtxAct {
+    Open,
+    Admin,
+    /// Show the program itself (the shortcut's target) in Explorer.
+    Location,
+    /// Show the Start Menu shortcut in Explorer.
+    Shortcut,
+    CopyPath,
+    Pin,
+    Uninstall,
+}
+
+/// Run something through the shell with a verb ("runas" asks Windows for admin). On its own
+/// thread: the UAC prompt would otherwise hold up the bar.
+fn shell_exec(verb: &'static str, file: PathBuf) {
+    std::thread::spawn(move || {
+        use windows::Win32::UI::Shell::ShellExecuteW;
+        use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+        use windows::core::HSTRING;
+        let _ = unsafe {
+            windows::Win32::System::Com::CoInitializeEx(
+                None,
+                windows::Win32::System::Com::COINIT_APARTMENTTHREADED
+                    | windows::Win32::System::Com::COINIT_DISABLE_OLE1DDE,
+            )
+        };
+        unsafe {
+            ShellExecuteW(
+                None,
+                &HSTRING::from(verb),
+                &HSTRING::from(file.as_os_str()),
+                None,
+                None,
+                SW_SHOWNORMAL,
+            );
+        }
+    });
+}
+
+/// Where a .lnk points (None for .url shortcuts and Store-app links with no file target).
+fn lnk_target(lnk: &Path) -> Option<PathBuf> {
+    use windows::Win32::System::Com::{
+        CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+        IPersistFile, STGM_READ,
+    };
+    use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+    use windows::core::{HSTRING, Interface};
+    if !lnk.extension().is_some_and(|x| x.eq_ignore_ascii_case("lnk")) {
+        return None;
+    }
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+        link.cast::<IPersistFile>()
+            .ok()?
+            .Load(&HSTRING::from(lnk.as_os_str()), STGM_READ)
+            .ok()?;
+        let mut buf = [0u16; 1024];
+        link.GetPath(&mut buf, std::ptr::null_mut(), 0).ok()?;
+        let n = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        let p = PathBuf::from(String::from_utf16_lossy(&buf[..n]));
+        (n > 0 && p.exists()).then_some(p)
+    }
+}
+
+/// The full path of a built-in program (cmd.exe, wt.exe, ...), from PATH.
+fn exe_path(exe: &str) -> Option<PathBuf> {
+    std::env::split_paths(&std::env::var_os("PATH")?)
+        .map(|d| d.join(exe))
+        .find(|p| p.exists())
+}
+
+/// Select `p` in an Explorer window.
+fn reveal(p: &Path) {
+    let _ = std::process::Command::new("explorer.exe")
+        .raw_arg(format!("/select,\"{}\"", p.display()))
+        .spawn();
+}
+
+/// The program a menu entry runs, if it is a file on disk.
+fn entry_program(kind: &Kind) -> Option<PathBuf> {
+    match kind {
+        Kind::App(lnk) => lnk_target(lnk),
+        Kind::Exe(exe) => exe_path(exe),
+        _ => None,
+    }
+}
+
+fn do_ctx(kind: &Kind, act: CtxAct, ctx: &egui::Context) {
+    match act {
+        CtxAct::Open => launch(kind),
+        CtxAct::Admin => match kind {
+            Kind::App(p) => shell_exec("runas", p.clone()),
+            Kind::Exe(exe) => shell_exec("runas", exe_path(exe).unwrap_or_else(|| PathBuf::from(exe))),
+            _ => {}
+        },
+        CtxAct::Location => {
+            if let Some(p) = entry_program(kind) {
+                reveal(&p);
+            } else if let Kind::App(lnk) = kind {
+                reveal(lnk);
+            }
+        }
+        CtxAct::Shortcut => {
+            if let Kind::App(lnk) = kind {
+                reveal(lnk);
+            }
+        }
+        CtxAct::CopyPath => {
+            let p = entry_program(kind).or_else(|| match kind {
+                Kind::App(lnk) => Some(lnk.clone()),
+                _ => None,
+            });
+            if let Some(p) = p {
+                ctx.copy_text(p.display().to_string());
+            }
+        }
+        CtxAct::Uninstall => run("cmd.exe", &["/c", "start", "", "ms-settings:appsfeatures"]),
+        CtxAct::Pin => {}
+    }
+}
+
 /// Windows only lets the process that last got input take the foreground.
 fn grab_focus() {
     use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, SetForegroundWindow};
@@ -1114,6 +1238,7 @@ impl Menu {
         let mut to_launch: Option<Kind> = None;
         let mut act: Option<&'static str> = None;
         let mut toggle_pin: Option<String> = None;
+        let mut ctx_pick: Option<(Kind, CtxAct)> = None;
 
         if !self.mouse_moved && cursor_pos() != self.open_cursor {
             self.mouse_moved = true;
@@ -1449,6 +1574,42 @@ impl Menu {
                             self.sel = Some(row);
                             self.sel_by_mouse = true;
                         }
+                        // Right-click: open, run as admin, file location, ...
+                        let is_app = e.is_app();
+                        let is_lnk = matches!(&e.kind, Kind::App(p) if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("lnk")));
+                        let can_admin = is_lnk || matches!(e.kind, Kind::Exe(_));
+                        let kind = e.kind.clone();
+                        let id = e.id.clone();
+                        resp.context_menu(|ui| {
+                            ui.set_min_width(190.0);
+                            let mut item = |ui: &mut egui::Ui, label: &str, a: CtxAct| {
+                                if ui.button(label).clicked() {
+                                    ctx_pick = Some((kind.clone(), a));
+                                    ui.close();
+                                }
+                            };
+                            item(ui, "Open", CtxAct::Open);
+                            if can_admin {
+                                item(ui, "Run as administrator", CtxAct::Admin);
+                            }
+                            if is_app {
+                                ui.separator();
+                                item(ui, "Open file location", CtxAct::Location);
+                                if is_lnk {
+                                    item(ui, "Open shortcut location", CtxAct::Shortcut);
+                                }
+                                item(ui, "Copy path", CtxAct::CopyPath);
+                            }
+                            ui.separator();
+                            item(ui, if pinned { "Unpin" } else { "Pin to top" }, CtxAct::Pin);
+                            if matches!(kind, Kind::App(_)) {
+                                item(ui, "Uninstall...", CtxAct::Uninstall);
+                            }
+                        });
+                        if ctx_pick.as_ref().is_some_and(|(_, a)| *a == CtxAct::Pin) {
+                            ctx_pick = None;
+                            toggle_pin = Some(id);
+                        }
                         if resp.clicked() {
                             let on_pin = ui
                                 .input(|i| i.pointer.interact_pos())
@@ -1585,6 +1746,10 @@ impl Menu {
                 self.pins.push(id);
             }
             save_pins(&self.pins);
+        }
+        if let Some((kind, a)) = ctx_pick {
+            do_ctx(&kind, a, ctx);
+            close = true;
         }
         if let Some(kind) = to_launch {
             launch(&kind);
