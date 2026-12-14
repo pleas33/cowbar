@@ -17,6 +17,7 @@ impl Welcome {
         // Sits to the right of where the start menu opens so the two never overlap.
         let pos = egui::pos2(6.0 / ppp + 450.0, (bar_height as f32 + 4.0) / ppp);
         let builder = ViewportBuilder::default()
+            .with_drag_and_drop(false) // RegisterDragDrop can stall seconds on COM: only the bar and Themes take drops
             .with_title("cowbar-welcome")
             .with_decorations(false)
             .with_taskbar(false)

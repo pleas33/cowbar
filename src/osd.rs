@@ -103,6 +103,7 @@ impl Osd {
         // Drops down from behind the bar.
         let y_px = self.y_px - ((1.0 - t) * (HEIGHT + 8.0) * s).round() as i32;
         let builder = ViewportBuilder::default()
+            .with_drag_and_drop(false) // RegisterDragDrop can stall seconds on COM: only the bar and Themes take drops
             .with_title(TITLE)
             .with_decorations(false)
             .with_taskbar(false)

@@ -126,6 +126,7 @@ impl NameTag {
         let w = width_for(&name);
         let x_px = cx - (w * mon.scale / 2.0).round() as i32;
         let builder = ViewportBuilder::default()
+            .with_drag_and_drop(false) // RegisterDragDrop can stall seconds on COM: only the bar and Themes take drops
             .with_title(TITLE)
             .with_decorations(false)
             .with_taskbar(false)

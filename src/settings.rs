@@ -330,6 +330,7 @@ impl SettingsWindow {
             });
         }
         let builder = ViewportBuilder::default()
+            .with_drag_and_drop(false) // RegisterDragDrop can stall seconds on COM: only the bar and Themes take drops
             .with_title("cowbar settings")
             .with_inner_size([720.0, 540.0])
             .with_min_inner_size([580.0, 400.0])

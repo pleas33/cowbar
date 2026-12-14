@@ -101,6 +101,7 @@ impl CalendarPopup {
         let s = self.mon.scale;
         let x_px = self.center_px - (WIDTH * s / 2.0).round() as i32;
         let builder = ViewportBuilder::default()
+            .with_drag_and_drop(false) // RegisterDragDrop can stall seconds on COM: only the bar and Themes take drops
             .with_title(TITLE)
             .with_decorations(false)
             .with_taskbar(false)
@@ -314,6 +315,7 @@ impl CalendarPopup {
         let s = self.mon.scale;
         let x_px = self.center_px - (WIDTH * s / 2.0).round() as i32;
         let builder = ViewportBuilder::default()
+            .with_drag_and_drop(false) // RegisterDragDrop can stall seconds on COM: only the bar and Themes take drops
             .with_title(TITLE)
             .with_decorations(false)
             .with_taskbar(false)
@@ -541,6 +543,7 @@ impl AlertPopup {
         let s = mon.scale;
         let x_px = (mon.left + mon.right) / 2 - (ALERT_W * s / 2.0).round() as i32;
         let builder = ViewportBuilder::default()
+            .with_drag_and_drop(false) // RegisterDragDrop can stall seconds on COM: only the bar and Themes take drops
             .with_title(ALERT_TITLE)
             .with_decorations(false)
             .with_taskbar(false)

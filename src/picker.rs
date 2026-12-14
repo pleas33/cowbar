@@ -85,6 +85,7 @@ impl OutputPicker {
         let s = self.mon.scale;
         let x_px = self.right_px - (w * s).round() as i32;
         let builder = ViewportBuilder::default()
+            .with_drag_and_drop(false) // RegisterDragDrop can stall seconds on COM: only the bar and Themes take drops
             .with_title(TITLE)
             .with_decorations(false)
             .with_taskbar(false)

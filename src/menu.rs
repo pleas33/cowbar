@@ -1216,6 +1216,7 @@ impl Menu {
         let y_px = self.mon.top + bar_height + (4.0 * s) as i32;
         let pos = egui::pos2(x_px as f32 / s, y_px as f32 / s);
         let builder = ViewportBuilder::default()
+            .with_drag_and_drop(false) // RegisterDragDrop can stall seconds on COM: only the bar and Themes take drops
             .with_title("cowbar-menu")
             .with_decorations(false)
             .with_taskbar(false)
