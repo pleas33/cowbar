@@ -195,6 +195,34 @@ fn already_running_box() {
     }
 }
 
+/// Ask before quitting from the menu. The box waits on its own thread, so the bar keeps running.
+fn confirm_quit(ctx: &egui::Context) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        IDYES, MB_DEFBUTTON2, MB_ICONQUESTION, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO, MessageBoxW,
+    };
+    use windows::core::w;
+    static ASKING: AtomicBool = AtomicBool::new(false);
+    if ASKING.swap(true, Ordering::SeqCst) {
+        return; // Already on screen.
+    }
+    let ctx = ctx.clone();
+    std::thread::spawn(move || {
+        let answer = unsafe {
+            MessageBoxW(
+                None,
+                w!("Are you sure you want to quit cowbar?"),
+                w!("Quit cowbar"),
+                MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2 | MB_TOPMOST | MB_SETFOREGROUND,
+            )
+        };
+        ASKING.store(false, Ordering::SeqCst);
+        if answer == IDYES {
+            ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
+        }
+    });
+}
+
 /// Claim cowbar's per-user mutex, which the process then holds until it exits.
 fn single_instance() -> bool {
     use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError};
@@ -2043,7 +2071,7 @@ impl eframe::App for Cowbar {
                 popup::Action::Donate => {
                     browser::open_url(DONATE_URL);
                 }
-                popup::Action::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                popup::Action::Quit => confirm_quit(&ctx),
             }
         }
     }

@@ -7,7 +7,7 @@
 ; Output:  installer\output\cowbar-setup-<version>.exe
 
 #define AppName "cowbar"
-#define AppVersion "2.8.2"
+#define AppVersion "2.8.3"
 
 [Setup]
 AppId={{ECE7EBDC-7117-429A-B1F3-09AFF576C6CC}

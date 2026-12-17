@@ -1168,6 +1168,7 @@ impl Menu {
     /// ms (clicking outside the menu), or Alt held (Alt+Tab)?
     fn user_left() -> bool {
         use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_MENU};
+        crate::hotkey::poll_click();
         let clicked = crate::hotkey::ms_since_click().is_some_and(|ms| ms < 400);
         let alt = unsafe { GetAsyncKeyState(VK_MENU.0 as i32) } as u16 & 0x8000 != 0;
         clicked || alt
@@ -1186,6 +1187,7 @@ impl Menu {
             // Just closed by losing focus to a click; this is the tail of the same click.
         } else {
             self.open = true;
+            crate::hotkey::forget_clicks();
             self.query.clear();
             self.entries = scan();
             self.pins = load_pins();
@@ -1211,6 +1213,7 @@ impl Menu {
         if !self.open {
             return;
         }
+        crate::hotkey::poll_click();
         let s = self.mon.scale;
         let x_px = self.mon.left + (6.0 * s) as i32;
         let y_px = self.mon.top + bar_height + (4.0 * s) as i32;
